@@ -14,7 +14,9 @@ module lending_core::storage {
     use sui::dynamic_field::{Self};
     use sui_system::sui_system::{SuiSystemState};
 
+    use oracle::oracle::{Self, PriceOracle};
     use lending_core::ray_math;
+    use lending_core::safe_math;
     use lending_core::pool::{Self, Pool, PoolAdminCap};
     use lending_core::version::{Self};
     use lending_core::error::{Self};
@@ -25,11 +27,20 @@ module lending_core::storage {
     friend lending_core::flash_loan;
     friend lending_core::manage;
 
+    // Upper bound on liquidation ratio * (1 + bonus), 0.9 in ray: a single liquidation seizes at most
+    // 90% of a collateral balance plus rounding.
+    const MAX_SEIZURE_FACTOR: u256 = 900000000000000000000000000;
+
     struct OwnerCap has key, store {
         id: UID,
     }
 
     struct StorageAdminCap has key, store {
+        id: UID,
+    }
+
+    // Emergency pause key: can only pause, never unpause. Not transferable (no store); the holder can destroy it.
+    struct PauseCap has key {
         id: UID,
     }
 
@@ -193,6 +204,21 @@ module lending_core::storage {
     // === dynamic field keys ===
     struct DESIGNATED_LIQUIDATORS_KEY has copy, drop, store {}
     struct PROTECTED_LIQUIDATION_USERS_KEY has copy, drop, store {}
+    struct PAUSE_FLAGS_KEY has copy, drop, store {}
+
+    struct RATE_LIMIT_KEY has copy, drop, store {}
+
+    // Token bucket over the USD value (calculator::calculate_value scale, 1e9 = 1 USD) of withdrawals
+    // and borrows. Liquidations are not counted. One per Storage. Absent field = disabled.
+    // count_withdraw = false stops withdrawals from consuming the bucket; borrows are always counted.
+    struct RateLimit has store {
+        enabled: bool,
+        count_withdraw: bool,
+        capacity: u256,
+        window_ms: u64,
+        available: u256,
+        last_refill_ms: u64,
+    }
     
     // Entry
     fun init(ctx: &mut TxContext) {
@@ -257,13 +283,18 @@ module lending_core::storage {
         let current_idx = storage.reserves_count;
         assert!(current_idx < constants::max_number_of_reserves(), error::no_more_reserves_allowed());
         reserve_validation<CoinType>(storage);
+        // Oracle ids 200..=255 are reserved for ratio feeds (oracle::set_composite). A reserve priced
+        // by one would read an invalid price once that id is bound, and oracle_id has no setter.
+        assert!(oracle_id < 200, error::invalid_value());
 
         percentage_ray_validation(borrow_cap_ceiling);
         percentage_ray_validation(optimal_utilization);
         percentage_ray_validation(reserve_factor);
         percentage_ray_validation(treasury_factor);
-        percentage_ray_validation(liquidation_ratio);
-        percentage_ray_validation(liquidation_bonus);
+        risk_factors_validation(ltv, liquidation_threshold, liquidation_bonus, liquidation_ratio);
+        rate_validation(base_rate);
+        rate_validation(multiplier);
+        jump_rate_validation(jump_rate_multiplier);
 
         percentage_ray_validation(ltv);
         percentage_ray_validation(liquidation_threshold);
@@ -328,6 +359,189 @@ module lending_core::storage {
         event::emit_paused(val, market_id)
     }
 
+    public fun mint_pause_cap(_: &OwnerCap, recipient: address, ctx: &mut TxContext) {
+        let cap = PauseCap {id: object::new(ctx)};
+        event::emit_pause_cap_minted(object::uid_to_address(&cap.id), recipient);
+        transfer::transfer(cap, recipient);
+    }
+
+    public fun destroy_pause_cap(cap: PauseCap) {
+        let PauseCap {id} = cap;
+        event::emit_pause_cap_destroyed(object::uid_to_address(&id));
+        object::delete(id);
+    }
+
+    public fun pause_all(_: &PauseCap, storage: &mut Storage) {
+        version_verification(storage);
+
+        storage.paused = true;
+        let market_id = get_market_id(storage);
+        event::emit_paused(true, market_id)
+    }
+
+    // flags: bit (1 << constants::option_type_*) per operation, OR-ed with Storage.paused when checked.
+    public fun pause_operations(_: &PauseCap, storage: &mut Storage, flags: u64) {
+        version_verification(storage);
+        let flags = pause_flags(storage) | flags;
+        set_pause_flags(storage, flags);
+    }
+
+    public fun unpause_operations(_: &OwnerCap, storage: &mut Storage, flags: u64) {
+        version_verification(storage);
+        let flags = pause_flags(storage) & (0xFFFFFFFFFFFFFFFF ^ flags);
+        set_pause_flags(storage, flags);
+    }
+
+    // Repay may only be paused together with liquidation, so users are never liquidated while they
+    // cannot repay: pausing repay needs liquidation in the same call, and liquidation cannot be
+    // unpaused while repay stays paused. Pausing liquidation alone is allowed.
+    fun set_pause_flags(storage: &mut Storage, flags: u64) {
+        let repay_paused = (flags & (1 << constants::option_type_repay())) != 0;
+        let liquidation_paused = (flags & (1 << constants::option_type_liquidation())) != 0;
+        assert!(!repay_paused || liquidation_paused, error::invalid_value());
+
+        if (dynamic_field::exists_(&storage.id, PAUSE_FLAGS_KEY {})) {
+            *dynamic_field::borrow_mut<PAUSE_FLAGS_KEY, u64>(&mut storage.id, PAUSE_FLAGS_KEY {}) = flags;
+        } else {
+            dynamic_field::add(&mut storage.id, PAUSE_FLAGS_KEY {}, flags);
+        };
+        let market_id = get_market_id(storage);
+        event::emit_pause_flags_updated(flags, market_id)
+    }
+
+    public fun pause_flags(storage: &Storage): u64 {
+        if (dynamic_field::exists_(&storage.id, PAUSE_FLAGS_KEY {})) {
+            *dynamic_field::borrow<PAUSE_FLAGS_KEY, u64>(&storage.id, PAUSE_FLAGS_KEY {})
+        } else {
+            0
+        }
+    }
+
+    public fun is_operation_paused(storage: &Storage, op: u8): bool {
+        storage.paused || (pause_flags(storage) & (1 << op)) != 0
+    }
+
+    public fun when_operation_not_paused(storage: &Storage, op: u8) {
+        assert!(!is_operation_paused(storage, op), error::paused())
+    }
+
+    public fun set_rate_limit(_: &OwnerCap, clock: &Clock, storage: &mut Storage, capacity: u256, window_ms: u64) {
+        version_verification(storage);
+        assert!(window_ms > 0, error::invalid_value());
+        // at most 1 billion USD (USD * 1e9), which keeps capacity * elapsed_ms in the refill far inside u256
+        assert!(capacity <= 1_000_000_000 * 1_000_000_000, error::invalid_value());
+
+        let now = clock::timestamp_ms(clock);
+        if (dynamic_field::exists_(&storage.id, RATE_LIMIT_KEY {})) {
+            let rl: &mut RateLimit = dynamic_field::borrow_mut(&mut storage.id, RATE_LIMIT_KEY {});
+            // settle the refill accrued under the old parameters before switching to the new ones
+            rl.available = safe_math::min(current_available(rl, now), capacity);
+            rl.last_refill_ms = now;
+            rl.enabled = true;
+            rl.capacity = capacity;
+            rl.window_ms = window_ms;
+        } else {
+            dynamic_field::add(&mut storage.id, RATE_LIMIT_KEY {}, RateLimit {enabled: true, count_withdraw: true, capacity, window_ms, available: capacity, last_refill_ms: now});
+        };
+        emit_rate_limit_updated(storage);
+    }
+
+    public fun set_rate_limit_enabled(_: &OwnerCap, storage: &mut Storage, enabled: bool) {
+        version_verification(storage);
+        assert!(dynamic_field::exists_(&storage.id, RATE_LIMIT_KEY {}), error::invalid_value());
+
+        let rl: &mut RateLimit = dynamic_field::borrow_mut(&mut storage.id, RATE_LIMIT_KEY {});
+        rl.enabled = enabled;
+        emit_rate_limit_updated(storage);
+    }
+
+    public fun set_rate_limit_count_withdraw(_: &OwnerCap, storage: &mut Storage, count_withdraw: bool) {
+        version_verification(storage);
+        assert!(dynamic_field::exists_(&storage.id, RATE_LIMIT_KEY {}), error::invalid_value());
+
+        let rl: &mut RateLimit = dynamic_field::borrow_mut(&mut storage.id, RATE_LIMIT_KEY {});
+        rl.count_withdraw = count_withdraw;
+        emit_rate_limit_updated(storage);
+    }
+
+    // Manual top-up, never above capacity. amount == capacity is a full reset.
+    public fun fill_rate_limit(_: &OwnerCap, storage: &mut Storage, amount: u256) {
+        version_verification(storage);
+        assert!(dynamic_field::exists_(&storage.id, RATE_LIMIT_KEY {}), error::invalid_value());
+
+        let rl: &mut RateLimit = dynamic_field::borrow_mut(&mut storage.id, RATE_LIMIT_KEY {});
+        rl.available = safe_math::min(rl.capacity, rl.available + amount);
+        emit_rate_limit_updated(storage);
+    }
+
+    fun emit_rate_limit_updated(storage: &Storage) {
+        let (enabled, capacity, window_ms, available, _) = rate_limit(storage);
+        event::emit_rate_limit_updated(enabled, rate_limit_count_withdraw(storage), capacity, window_ms, available, get_market_id(storage))
+    }
+
+    public fun rate_limit(storage: &Storage): (bool, u256, u64, u256, u64) {
+        if (!dynamic_field::exists_(&storage.id, RATE_LIMIT_KEY {})) {
+            return (false, 0, 0, 0, 0)
+        };
+        let rl: &RateLimit = dynamic_field::borrow(&storage.id, RATE_LIMIT_KEY {});
+        (rl.enabled, rl.capacity, rl.window_ms, rl.available, rl.last_refill_ms)
+    }
+
+    // Available amount including the refill accrued since the last write, i.e. the largest outflow
+    // (USD * 1e9) that would pass right now. u256 max when the limit is absent or disabled.
+    // Withdrawals bypass the bucket while count_withdraw is false.
+    public fun rate_limit_available(clock: &Clock, storage: &Storage): u256 {
+        if (!dynamic_field::exists_(&storage.id, RATE_LIMIT_KEY {})) {
+            return sui::address::max()
+        };
+        let rl: &RateLimit = dynamic_field::borrow(&storage.id, RATE_LIMIT_KEY {});
+        if (!rl.enabled) {
+            return sui::address::max()
+        };
+        current_available(rl, clock::timestamp_ms(clock))
+    }
+
+    fun current_available(rl: &RateLimit, now: u64): u256 {
+        let refill = rl.capacity * ((now - rl.last_refill_ms) as u256) / (rl.window_ms as u256);
+        safe_math::min(rl.capacity, rl.available + refill)
+    }
+
+    public fun rate_limit_count_withdraw(storage: &Storage): bool {
+        if (!dynamic_field::exists_(&storage.id, RATE_LIMIT_KEY {})) {
+            return false
+        };
+        let rl: &RateLimit = dynamic_field::borrow(&storage.id, RATE_LIMIT_KEY {});
+        rl.count_withdraw
+    }
+
+    // amount is in the protocol's 9-decimal normal form; value = amount * price / 10^price_decimal, i.e. USD * 1e9.
+    // The switches are checked before the price is read, so a skipped outflow never needs a fresh price.
+    public(friend) fun consume_rate_limit(clock: &Clock, oracle: &PriceOracle, storage: &mut Storage, asset: u8, amount: u256, is_withdraw: bool) {
+        if (!dynamic_field::exists_(&storage.id, RATE_LIMIT_KEY {})) {
+            return
+        };
+        let rl: &RateLimit = dynamic_field::borrow(&storage.id, RATE_LIMIT_KEY {});
+        if (!rl.enabled || (is_withdraw && !rl.count_withdraw)) {
+            return
+        };
+        let (is_valid, price, decimal) = oracle::get_token_price(clock, oracle, get_oracle_id(storage, asset));
+        assert!(is_valid, error::invalid_price());
+        let value = amount * price / (sui::math::pow(10, decimal) as u256);
+        let market_id = get_market_id(storage);
+        let rl: &mut RateLimit = dynamic_field::borrow_mut(&mut storage.id, RATE_LIMIT_KEY {});
+
+        let now = clock::timestamp_ms(clock);
+        rl.available = current_available(rl, now);
+        rl.last_refill_ms = now;
+
+        assert!(value <= rl.available, error::rate_limit_exceeded());
+        rl.available = rl.available - value;
+
+        if (rl.available * 5 < rl.capacity) {
+            event::emit_rate_limit_low(rl.available, rl.capacity, market_id)
+        }
+    }
+
     public fun set_supply_cap(_: &OwnerCap, storage: &mut Storage, asset: u8, supply_cap_ceiling: u256) {
         version_verification(storage);
 
@@ -349,10 +563,10 @@ module lending_core::storage {
 
     public fun set_ltv(_: &OwnerCap, storage: &mut Storage, asset: u8, ltv: u256) {
         version_verification(storage);
-        percentage_ray_validation(ltv);
 
         let reserve = table::borrow_mut(&mut storage.reserves, asset);
         reserve.ltv = ltv;
+        reserve_risk_factors_validation(storage, asset);
         let market_id = get_market_id(storage);
         event::emit_storage_params_updated(asset, string(b"ltv"), ltv, market_id);
     }
@@ -369,6 +583,7 @@ module lending_core::storage {
 
     public fun set_base_rate(_: &OwnerCap, storage: &mut Storage, asset: u8, base_rate: u256) {
         version_verification(storage);
+        rate_validation(base_rate);
 
         let reserve = table::borrow_mut(&mut storage.reserves, asset);
         reserve.borrow_rate_factors.base_rate = base_rate;
@@ -378,6 +593,7 @@ module lending_core::storage {
 
     public fun set_multiplier(_: &OwnerCap, storage: &mut Storage, asset: u8, multiplier: u256) {
         version_verification(storage);
+        rate_validation(multiplier);
 
         let reserve = table::borrow_mut(&mut storage.reserves, asset);
         reserve.borrow_rate_factors.multiplier = multiplier;
@@ -387,6 +603,7 @@ module lending_core::storage {
 
     public fun set_jump_rate_multiplier(_: &OwnerCap, storage: &mut Storage, asset: u8, jump_rate_multiplier: u256) {
         version_verification(storage);
+        jump_rate_validation(jump_rate_multiplier);
 
         let reserve = table::borrow_mut(&mut storage.reserves, asset);
         reserve.borrow_rate_factors.jump_rate_multiplier = jump_rate_multiplier;
@@ -416,30 +633,31 @@ module lending_core::storage {
 
     public fun set_liquidation_ratio(_: &OwnerCap, storage: &mut Storage, asset: u8, liquidation_ratio: u256) {
         version_verification(storage);
-        percentage_ray_validation(liquidation_ratio);
 
         let reserve = table::borrow_mut(&mut storage.reserves, asset);
         reserve.liquidation_factors.ratio = liquidation_ratio;
+        reserve_risk_factors_validation(storage, asset);
+        emode_ratio_validation(storage, asset, liquidation_ratio);
         let market_id = get_market_id(storage);
         event::emit_storage_params_updated(asset, string(b"liquidation_ratio"), liquidation_ratio, market_id);
     }
 
     public fun set_liquidation_bonus(_: &OwnerCap, storage: &mut Storage, asset: u8, liquidation_bonus: u256) {
         version_verification(storage);
-        percentage_ray_validation(liquidation_bonus);
         
         let reserve = table::borrow_mut(&mut storage.reserves, asset);
         reserve.liquidation_factors.bonus = liquidation_bonus;
+        reserve_risk_factors_validation(storage, asset);
         let market_id = get_market_id(storage);
         event::emit_storage_params_updated(asset, string(b"liquidation_bonus"), liquidation_bonus, market_id);
     }
 
     public fun set_liquidation_threshold(_: &OwnerCap, storage: &mut Storage, asset: u8, liquidation_threshold: u256) {
         version_verification(storage);
-        percentage_ray_validation(liquidation_threshold);
 
         let reserve = table::borrow_mut(&mut storage.reserves, asset);
         reserve.liquidation_factors.threshold = liquidation_threshold;
+        reserve_risk_factors_validation(storage, asset);
         let market_id = get_market_id(storage);
         event::emit_storage_params_updated(asset, string(b"liquidation_threshold"), liquidation_threshold, market_id);
     }
@@ -670,6 +888,9 @@ module lending_core::storage {
     public(friend) fun increase_treasury_balance(storage: &mut Storage, asset: u8, amount: u256) {
         let reserve = table::borrow_mut(&mut storage.reserves, asset);
         reserve.treasury_balance = reserve.treasury_balance + amount;
+
+        let total_supply_balance = &mut reserve.supply_balance;
+        total_supply_balance.total_supply = total_supply_balance.total_supply + amount;
     }
 
     public(friend) fun increase_total_supply_balance(storage: &mut Storage, asset: u8, amount: u256) {
@@ -773,7 +994,12 @@ module lending_core::storage {
 
         {
             // decrease treasury balance
-            let scaled_withdrawable_value = ray_math::ray_div(withdrawable_value, supply_index);
+            // A full withdraw takes the exact scaled balance.
+            let scaled_withdrawable_value = if (withdrawable_value == treasury_value) {
+                scaled_treasury_value
+            } else {
+                ray_math::ray_div(withdrawable_value, supply_index)
+            };
             reserve.treasury_balance = scaled_treasury_value - scaled_withdrawable_value;
             decrease_total_supply_balance(storage, asset, scaled_withdrawable_value);
         };
@@ -817,6 +1043,78 @@ module lending_core::storage {
 
     fun percentage_ray_validation(value: u256) {
         assert!(value <= ray_math::ray(), error::invalid_value());
+    }
+
+    // Interest-rate curve parameters: base_rate and multiplier at most 1000% APR, jump_rate_multiplier at most 10000%.
+    fun rate_validation(value: u256) {
+        assert!(value <= 10 * ray_math::ray(), error::invalid_value());
+    }
+
+    fun jump_rate_validation(value: u256) {
+        assert!(value <= 100 * ray_math::ray(), error::invalid_value());
+    }
+
+    // ltv <= lt.
+    // lt * (1 + bonus) <= 1: the threshold-weighted value seized never exceeds the value repaid
+    // (borrow weight 1).
+    // ratio * (1 + bonus) <= MAX_SEIZURE_FACTOR keeps the seizure inside the collateral.
+    fun risk_factors_validation(ltv: u256, lt: u256, bonus: u256, ratio: u256) {
+        percentage_ray_validation(ltv);
+        percentage_ray_validation(lt);
+        percentage_ray_validation(bonus);
+        percentage_ray_validation(ratio);
+        assert!(ltv <= lt, error::invalid_value());
+        assert!(lt * (ray_math::ray() + bonus) <= ray_math::ray() * ray_math::ray(), error::invalid_value());
+        seizure_factor_validation(ratio, bonus);
+    }
+
+    fun seizure_factor_validation(ratio: u256, bonus: u256) {
+        assert!(ratio * (ray_math::ray() + bonus) <= MAX_SEIZURE_FACTOR * ray_math::ray(), error::invalid_value());
+    }
+
+    fun reserve_risk_factors_validation(storage: &Storage, asset: u8) {
+        let reserve = table::borrow(&storage.reserves, asset);
+        risk_factors_validation(reserve.ltv, reserve.liquidation_factors.threshold, reserve.liquidation_factors.bonus, reserve.liquidation_factors.ratio);
+    }
+
+    // Collateral-side emode parameters must be at least as permissive as the reserve's own.
+    fun emode_asset_validation(storage: &Storage, emode_id: u64, asset: u8) {
+        emode_params_validation(storage, get_emode_asset(storage, emode_id, asset))
+    }
+
+    fun emode_params_validation(storage: &Storage, asset: &EmodeAsset) {
+        percentage_ray_validation(asset.ltv);
+        percentage_ray_validation(asset.lt);
+        percentage_ray_validation(asset.liquidation_bonus);
+        assert!(asset.ltv <= asset.lt, error::invalid_value());
+        assert!(asset.lt * (ray_math::ray() + asset.liquidation_bonus) <= ray_math::ray() * ray_math::ray(), error::invalid_value());
+        if (asset.isCollateral) {
+            assert!(table::contains(&storage.reserves, asset.assetId), error::reserve_not_found());
+            let reserve = table::borrow(&storage.reserves, asset.assetId);
+            assert!(asset.ltv >= reserve.ltv && asset.lt >= reserve.liquidation_factors.threshold, error::invalid_value());
+            // emode liquidations use the reserve's ratio with the emode bonus
+            seizure_factor_validation(reserve.liquidation_factors.ratio, asset.liquidation_bonus);
+        };
+    }
+
+    // A new reserve ratio must also hold with the emode bonus of every pair that lists the asset as
+    // collateral, active or not.
+    // Pairs are never removed, so ids 0 .. next_emode_id - 1 all exist.
+    fun emode_ratio_validation(storage: &Storage, asset: u8, ratio: u256) {
+        let emode: &Emode = dynamic_field::borrow(&storage.id, EMODE_KEY {});
+        let i = 0;
+        while (i < emode.next_emode_id) {
+            let emode_config = table::borrow(&emode.emodes_pair, i);
+            emode_asset_ratio_validation(&emode_config.assetA, asset, ratio);
+            emode_asset_ratio_validation(&emode_config.assetB, asset, ratio);
+            i = i + 1;
+        };
+    }
+
+    fun emode_asset_ratio_validation(emode_asset: &EmodeAsset, asset: u8, ratio: u256) {
+        if (emode_asset.isCollateral && emode_asset.assetId == asset) {
+            seizure_factor_validation(ratio, emode_asset.liquidation_bonus);
+        };
     }
 
     public fun mint_owner_cap(_: &StorageAdminCap, recipient: address, ctx: &mut TxContext) {
@@ -883,6 +1181,37 @@ module lending_core::storage {
         assert!(is_liquidatable(storage, liquidator, user), error::not_liquidatable());
     }
 
+    // ------------------ Restricted list ------------------
+    // A listed address cannot withdraw or borrow: logic::execute_withdraw and logic::execute_borrow check
+    // it, so every entry path (plain, _v2, AccountCap and the incentive_v3 wrappers) is covered. It can
+    // still deposit, repay (also on behalf), liquidate others and be liquidated. Entries are keyed by
+    // position address (a wallet, or an AccountCap's object id) and stored as one dynamic field per
+    // address on Storage.
+
+    struct RestrictedKey has copy, drop, store { user: address }
+
+    struct RestrictedListUpdated has copy, drop {
+        user: address,
+        restricted: bool,
+        market_id: u64,
+    }
+
+    public fun set_restricted(_: &OwnerCap, storage: &mut Storage, user: address, restricted: bool) {
+        version_verification(storage);
+        let key = RestrictedKey { user };
+        let listed = dynamic_field::exists_(&storage.id, key);
+        if (restricted && !listed) {
+            dynamic_field::add(&mut storage.id, key, true);
+        } else if (!restricted && listed) {
+            let _: bool = dynamic_field::remove(&mut storage.id, key);
+        };
+        emit(RestrictedListUpdated { user, restricted, market_id: get_market_id(storage) });
+    }
+
+    public fun is_restricted(storage: &Storage, user: address): bool {
+        dynamic_field::exists_(&storage.id, RestrictedKey { user })
+    }
+
     // ------------------ Emode related functions ------------------
 
     struct EMODE_KEY has copy, drop, store {}
@@ -920,12 +1249,8 @@ module lending_core::storage {
         version_verification(storage);
         // ensure assetA is before assetB
         assert!(assetA.assetId < assetB.assetId, error::invalid_value());
-        percentage_ray_validation(assetA.ltv);
-        percentage_ray_validation(assetA.lt);
-        percentage_ray_validation(assetA.liquidation_bonus);
-        percentage_ray_validation(assetB.ltv);
-        percentage_ray_validation(assetB.lt);
-        percentage_ray_validation(assetB.liquidation_bonus);
+        emode_params_validation(storage, &assetA);
+        emode_params_validation(storage, &assetB);
         
         let emode: &mut Emode = dynamic_field::borrow_mut(&mut storage.id, EMODE_KEY {});
         let emode_id = emode.next_emode_id;
@@ -955,8 +1280,8 @@ module lending_core::storage {
     public(friend) fun set_emode_asset_lt(storage: &mut Storage, emode_id: u64, asset: u8, lt: u256) {
         version_verification(storage);
         let emode_asset = get_emode_asset_mut(storage, emode_id, asset);
-        percentage_ray_validation(lt);
         emode_asset.lt = lt;
+        emode_asset_validation(storage, emode_id, asset);
         let market_id = get_market_id(storage);
         event::emit_emode_param_set(emode_id, asset, lt, string(b"lt"), market_id);
     }
@@ -965,8 +1290,8 @@ module lending_core::storage {
     public(friend) fun set_emode_asset_ltv(storage: &mut Storage, emode_id: u64, asset: u8, ltv: u256) {
         version_verification(storage);
         let emode_asset = get_emode_asset_mut(storage, emode_id, asset);
-        percentage_ray_validation(ltv);
         emode_asset.ltv = ltv;
+        emode_asset_validation(storage, emode_id, asset);
         let market_id = get_market_id(storage);
         event::emit_emode_param_set(emode_id, asset, ltv, string(b"ltv"), market_id);
     }
@@ -975,8 +1300,8 @@ module lending_core::storage {
     public(friend) fun set_emode_asset_liquidation_bonus(storage: &mut Storage, emode_id: u64, asset: u8, liquidation_bonus: u256) {
         version_verification(storage);
         let emode_asset = get_emode_asset_mut(storage, emode_id, asset);
-        percentage_ray_validation(liquidation_bonus);
         emode_asset.liquidation_bonus = liquidation_bonus;
+        emode_asset_validation(storage, emode_id, asset);
         let market_id = get_market_id(storage);
         event::emit_emode_param_set(emode_id, asset, liquidation_bonus, string(b"liquidation_bonus"), market_id);
     }
@@ -1292,8 +1617,10 @@ module lending_core::storage {
         percentage_ray_validation(optimal_utilization);
         percentage_ray_validation(reserve_factor);
         percentage_ray_validation(treasury_factor);
-        percentage_ray_validation(liquidation_ratio);
-        percentage_ray_validation(liquidation_bonus);
+        risk_factors_validation(ltv, liquidation_threshold, liquidation_bonus, liquidation_ratio);
+        rate_validation(base_rate);
+        rate_validation(multiplier);
+        jump_rate_validation(jump_rate_multiplier);
 
         percentage_ray_validation(ltv);
         percentage_ray_validation(liquidation_threshold);
@@ -1446,5 +1773,15 @@ module lending_core::storage {
     #[test_only]
     public fun create_emode_asset_for_testing(asset: u8, is_collateral: bool, is_debt: bool, ltv: u256, lt: u256, liquidation_bonus: u256): EmodeAsset {
         create_emode_asset(asset, is_collateral, is_debt, ltv, lt, liquidation_bonus)
+    }
+
+    #[test_only]
+    public fun set_version_for_testing(storage: &mut Storage, version: u64) {
+        storage.version = version;
+    }
+
+    #[test_only]
+    public fun restricted_list_updated_for_testing(user: address, restricted: bool, market_id: u64): RestrictedListUpdated {
+        RestrictedListUpdated { user, restricted, market_id }
     }
 }

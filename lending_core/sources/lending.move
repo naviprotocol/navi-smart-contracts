@@ -12,6 +12,7 @@ module lending_core::lending {
     use lending_core::storage::{Self, Storage};
     use lending_core::incentive::{Incentive};
     use lending_core::account::{Self, AccountCap};
+    use lending_core::constants;
     use lending_core::error::{Self};
     use lending_core::flash_loan::{Self, Config as FlashLoanConfig, Receipt as FlashLoanReceipt};
     use lending_core::event;
@@ -183,7 +184,7 @@ module lending_core::lending {
         user: address,
         deposit_balance: Balance<CoinType>,
     ) {
-        storage::when_not_paused(storage);
+        storage::when_operation_not_paused(storage, constants::option_type_supply());
         storage::version_verification(storage);
         storage::verify_emode_support(storage, user, asset, true, false);
         verify_market_storage_pool(storage, pool); 
@@ -238,7 +239,7 @@ module lending_core::lending {
         amount: u64,
         user: address
     ): Balance<CoinType> {
-        storage::when_not_paused(storage);
+        storage::when_operation_not_paused(storage, constants::option_type_withdraw());
         storage::version_verification(storage);
         verify_market_storage_pool(storage, pool);
 
@@ -253,6 +254,7 @@ module lending_core::lending {
         );
 
         let withdrawable_amount = pool::unnormal_amount(pool, normal_withdrawable_amount);
+        assert!(withdrawable_amount > 0, error::user_have_no_collateral());
         let _balance = pool::withdraw_balance(pool, withdrawable_amount, user);
         let market_id = storage::get_market_id(storage);
         event::emit_withdraw_event(asset, user, user, withdrawable_amount, market_id);
@@ -272,7 +274,7 @@ module lending_core::lending {
         system_state: &mut SuiSystemState,
         ctx: &mut TxContext
     ): Balance<CoinType> {
-        storage::when_not_paused(storage);
+        storage::when_operation_not_paused(storage, constants::option_type_withdraw());
         storage::version_verification(storage);
         verify_market_storage_pool(storage, pool);
 
@@ -287,6 +289,7 @@ module lending_core::lending {
         );
 
         let withdrawable_amount = pool::unnormal_amount(pool, normal_withdrawable_amount);
+        assert!(withdrawable_amount > 0, error::user_have_no_collateral());
         let _balance = pool::withdraw_balance_v2(pool, withdrawable_amount, user, system_state, ctx);
         let market_id = storage::get_market_id(storage);
         event::emit_withdraw_event(asset, user, user, withdrawable_amount, market_id);
@@ -334,17 +337,19 @@ module lending_core::lending {
         amount: u64,
         user: address
     ): Balance<CoinType> {
-        storage::when_not_paused(storage);
+        storage::when_operation_not_paused(storage, constants::option_type_borrow());
         storage::version_verification(storage);
         storage::verify_emode_support(storage, user, asset, false, true);
         verify_market_storage_pool(storage, pool);
 
         let normal_borrow_amount = pool::normal_amount(pool, amount);
+        let actual_borrow_amount = pool::unnormal_amount(pool, normal_borrow_amount);
+
         logic::execute_borrow<CoinType>(clock, oracle, storage, asset, user, (normal_borrow_amount as u256));
 
-        let _balance = pool::withdraw_balance(pool, amount, user);
+        let _balance = pool::withdraw_balance(pool, actual_borrow_amount, user);
         let market_id = storage::get_market_id(storage);
-        event::emit_borrow_event(asset, user, amount, market_id);
+        event::emit_borrow_event(asset, user, actual_borrow_amount, market_id);
 
         return _balance
     }
@@ -360,17 +365,19 @@ module lending_core::lending {
         system_state: &mut SuiSystemState,
         ctx: &mut TxContext
     ): Balance<CoinType> {
-        storage::when_not_paused(storage);
+        storage::when_operation_not_paused(storage, constants::option_type_borrow());
         storage::version_verification(storage);
         storage::verify_emode_support(storage, user, asset, false, true);
         verify_market_storage_pool(storage, pool);
 
         let normal_borrow_amount = pool::normal_amount(pool, amount);
+        let actual_borrow_amount = pool::unnormal_amount(pool, normal_borrow_amount);
+
         logic::execute_borrow<CoinType>(clock, oracle, storage, asset, user, (normal_borrow_amount as u256));
 
-        let _balance = pool::withdraw_balance_v2(pool, amount, user, system_state, ctx);
+        let _balance = pool::withdraw_balance_v2(pool, actual_borrow_amount, user, system_state, ctx);
         let market_id = storage::get_market_id(storage);
-        event::emit_borrow_event(asset, user, amount, market_id);
+        event::emit_borrow_event(asset, user, actual_borrow_amount, market_id);
 
         return _balance
     }
@@ -403,7 +410,7 @@ module lending_core::lending {
         repay_balance: Balance<CoinType>,
         user: address
     ): Balance<CoinType> {
-        storage::when_not_paused(storage);
+        storage::when_operation_not_paused(storage, constants::option_type_repay());
         storage::version_verification(storage);
         verify_market_storage_pool(storage, pool);
 
@@ -557,6 +564,36 @@ module lending_core::lending {
         (_bonus_balance, _excess_balance)
     }
 
+    // Same-asset liquidation: debt and collateral in one asset and one pool.
+    public(friend) fun liquidation_same_asset_non_entry_v2<CoinType>(
+        clock: &Clock,
+        oracle: &PriceOracle,
+        storage: &mut Storage,
+        asset: u8,
+        pool: &mut Pool<CoinType>,
+        debt_balance: Balance<CoinType>,
+        liquidate_user: address,
+        system_state: &mut SuiSystemState,
+        ctx: &mut TxContext
+    ): (Balance<CoinType>, Balance<CoinType>) {
+        let sender = tx_context::sender(ctx);
+
+        let (_excess_balance, _bonus_balance) = base_liquidation_call_same_asset_v2(
+            clock,
+            oracle,
+            storage,
+            asset,
+            pool,
+            debt_balance,
+            sender,
+            liquidate_user,
+            system_state,
+            ctx
+        );
+
+        (_bonus_balance, _excess_balance)
+    }
+
     // Base: Liquidation Function
     fun base_liquidation_call<DebtCoinType, CollateralCoinType>(
         clock: &Clock,
@@ -570,7 +607,7 @@ module lending_core::lending {
         executor: address,
         liquidate_user: address,
     ): (Balance<DebtCoinType>, Balance<CollateralCoinType>) {
-        storage::when_not_paused(storage);
+        storage::when_operation_not_paused(storage, constants::option_type_liquidation());
         storage::version_verification(storage);
         storage::when_liquidatable(storage, executor, liquidate_user);
         verify_market_storage_pool(storage, debt_pool);
@@ -643,7 +680,7 @@ module lending_core::lending {
         system_state: &mut SuiSystemState,
         ctx: &mut TxContext
     ): (Balance<DebtCoinType>, Balance<CollateralCoinType>) {
-        storage::when_not_paused(storage);
+        storage::when_operation_not_paused(storage, constants::option_type_liquidation());
         storage::version_verification(storage);
         storage::when_liquidatable(storage, executor, liquidate_user);
         verify_market_storage_pool(storage, debt_pool);
@@ -695,6 +732,74 @@ module lending_core::lending {
             treasury_amount,
             debt_asset,
             debt_price,
+            debt_amount - excess_amount,
+            market_id
+        );
+
+        return (excess_balance, obtainable_balance)
+    }
+
+    // base_liquidation_call_v2 with debt and collateral in the same asset and pool
+    fun base_liquidation_call_same_asset_v2<CoinType>(
+        clock: &Clock,
+        oracle: &PriceOracle,
+        storage: &mut Storage,
+        asset: u8,
+        pool: &mut Pool<CoinType>,
+        debt_balance: Balance<CoinType>,
+        executor: address,
+        liquidate_user: address,
+        system_state: &mut SuiSystemState,
+        ctx: &mut TxContext
+    ): (Balance<CoinType>, Balance<CoinType>) {
+        storage::when_operation_not_paused(storage, constants::option_type_liquidation());
+        storage::version_verification(storage);
+        storage::when_liquidatable(storage, executor, liquidate_user);
+        verify_market_storage_pool(storage, pool);
+
+        let debt_amount = balance::value(&debt_balance);
+        pool::deposit_balance(pool, debt_balance, executor);
+
+        let normal_debt_amount = pool::normal_amount(pool, debt_amount);
+        let (
+            normal_obtainable_amount,
+            normal_excess_amount,
+            normal_treasury_amount
+        ) = logic::execute_liquidate<CoinType, CoinType>(
+            clock,
+            oracle,
+            storage,
+            liquidate_user,
+            asset,
+            asset,
+            (normal_debt_amount as u256)
+        );
+
+        // The treasury balance
+        let treasury_amount = pool::unnormal_amount(pool, (normal_treasury_amount as u64));
+        pool::deposit_treasury(pool, treasury_amount);
+
+        // The total collateral balance = collateral + bonus
+        let obtainable_amount = pool::unnormal_amount(pool, (normal_obtainable_amount as u64));
+        let obtainable_balance = pool::withdraw_balance_v2(pool, obtainable_amount, executor, system_state, ctx);
+
+        // The excess balance
+        let excess_amount = pool::unnormal_amount(pool, (normal_excess_amount as u64));
+        let excess_balance = pool::withdraw_balance_v2(pool, excess_amount, executor, system_state, ctx);
+
+        let oracle_id = storage::get_oracle_id(storage, asset);
+        let (_, price, _) = oracle::get_token_price(clock, oracle, oracle_id);
+
+        let market_id = storage::get_market_id(storage);
+        event::emit_liquidation_event(
+            executor,
+            liquidate_user,
+            asset,
+            price,
+            obtainable_amount + treasury_amount,
+            treasury_amount,
+            asset,
+            price,
             debt_amount - excess_amount,
             market_id
         );
@@ -845,6 +950,13 @@ module lending_core::lending {
         event::emit_repay_on_behalf_of_event(asset, tx_context::sender(ctx), user, value - balance_value, market_id);
 
         _balance
+    }
+
+    // Bad-debt write-off; reached only through incentive_v3::socialize_bad_debt, which
+    // settles the account's rewards first. Not gated by the pause flags, by design.
+    public(friend) fun socialize_bad_debt_non_entry(clock: &Clock, oracle: &PriceOracle, storage: &mut Storage, asset: u8, user: address, amount: u256) {
+        storage::version_verification(storage);
+        logic::execute_socialize_bad_debt(clock, oracle, storage, asset, user, amount);
     }
 
     public fun verify_market_storage_pool<CoinType>(storage: &Storage, pool: &Pool<CoinType>) {

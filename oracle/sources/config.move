@@ -229,6 +229,7 @@ module oracle::config {
         if (maximum_effective_price > 0) {
             assert!(minimum_effective_price <= maximum_effective_price, error::invalid_value());
         };
+        assert!(0 < price_diff_threshold1 && price_diff_threshold1 < price_diff_threshold2, error::invalid_value());
 
         let uid = object::new(ctx);
         let object_address = object::uid_to_address(&uid);
@@ -300,9 +301,7 @@ module oracle::config {
         assert!(table::contains(&cfg.feeds, feed_id), error::price_feed_not_found());
         let price_feed = table::borrow_mut(&mut cfg.feeds, feed_id);
         let before_value = price_feed.price_diff_threshold1;
-        if (price_feed.price_diff_threshold2 > 0) {
-            assert!(value <= price_feed.price_diff_threshold2, error::invalid_value());
-        };
+        assert!(0 < value && value < price_feed.price_diff_threshold2, error::invalid_value());
 
         price_feed.price_diff_threshold1 = value;
         emit(PriceFeedSetPriceDiffThreshold1 {config: object::uid_to_address(&cfg.id), feed_id: feed_id, value: value, before_value: before_value})
@@ -312,7 +311,7 @@ module oracle::config {
         assert!(table::contains(&cfg.feeds, feed_id), error::price_feed_not_found());
         let price_feed = table::borrow_mut(&mut cfg.feeds, feed_id);
         let before_value = price_feed.price_diff_threshold2;
-        assert!(value >= price_feed.price_diff_threshold1, error::invalid_value());
+        assert!(value > price_feed.price_diff_threshold1, error::invalid_value());
 
         price_feed.price_diff_threshold2 = value;
         emit(PriceFeedSetPriceDiffThreshold2 {config: object::uid_to_address(&cfg.id), feed_id: feed_id, value: value, before_value: before_value})
@@ -765,6 +764,19 @@ module oracle::config {
     #[test_only]
     public fun set_oracle_provider_config_enable_for_testing(cfg: &mut OracleConfig, feed_id: address, provider: OracleProvider, value: bool) {
         set_oracle_provider_config_enable(cfg, feed_id, provider, value)
+    }
+
+    #[test_only]
+    public fun set_version_for_testing(cfg: &mut OracleConfig, version: u64) {
+        cfg.version = version;
+    }
+
+    // Writes both thresholds without validation.
+    #[test_only]
+    public fun set_thresholds_unchecked_for_testing(cfg: &mut OracleConfig, feed_id: address, threshold1: u64, threshold2: u64) {
+        let price_feed = get_price_feed_mut(cfg, feed_id);
+        price_feed.price_diff_threshold1 = threshold1;
+        price_feed.price_diff_threshold2 = threshold2;
     }
 }
 

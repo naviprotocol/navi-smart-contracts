@@ -50,23 +50,20 @@ https://hackenproof.com/companies/navi-protocol
 
 | Package | Version | Package ID | Document | Audit |
 |---|---|---|---|---|
-| lending_core | 26 (latest) | `0x512f28261c1a293f49416d8885b8d5d32bde6dd68a99a0be36fe42b248e6833a` | [Preview](https://naviprotocol.gitbook.io/navi-protocol-developer-docs/smart-contract-overview/release-history/navi-lending-protocol-upgrade-announcement-2025-11-17) | ✅ [OtterSec](https://github.com/naviprotocol/navi-smart-contracts/blob/main/audits/NAVI_Pool_Increment_Audit_OtterSec_2025.pdf) |
-| oracle | 5 (latest) | `0x4837ae94425107554c8847721cf9954c1ad8e10520433b9e37dc11c507148bea` | — | ✅ [MoveBit](https://github.com/naviprotocol/navi-smart-contracts/blob/main/audits/NAVI_Oracle_PythPro_Increment_Audit_MoveBit_2026.pdf) |
+| lending_core | 27 (latest) | `0xb3e30ea20b048e468ec403bce5ae63769d7b3b3ff81dbed8e4a813167bbc0089` | [2026-11-26 upgrade](https://docs.naviprotocol.io/docs/developer/smart-contract-overview/release-history/navi-lending-protocol-upgrade-announcement-2026-11-26) | ✅ [Veridise](https://github.com/naviprotocol/navi-smart-contracts/blob/main/audits/NAVI_Protocol_Updates_Increment_Audit_Veridise_2026.pdf) · [Asymptotic FV](https://navi.asymptotic.tech/lending/upgrade-fv-batch-092126.html) |
+| oracle | 6 (latest) | `0xaadae8013396f705a170d758854f348ac2be137cdbeb96e44e92bc52d9f739b5` | [2026-11-26 upgrade](https://docs.naviprotocol.io/docs/developer/smart-contract-overview/release-history/navi-lending-protocol-upgrade-announcement-2026-11-26) | ✅ [Veridise](https://github.com/naviprotocol/navi-smart-contracts/blob/main/audits/NAVI_Protocol_Updates_Increment_Audit_Veridise_2026.pdf) · [Asymptotic FV](https://navi.asymptotic.tech/lending/upgrade-fv-batch-092126.html) |
 
 Package IDs above are the current `published-at` values on Sui mainnet; the corresponding
 `original-id` for each package is recorded in its `Published.toml`.
 
 # 🔍 Notes on source verification and tests
 
-- `sui client verify-source` succeeds for `oracle`. For `lending_core` it reports a mismatch on
-  10 modules. The difference is confined to the ordering of the module `use` table: `lending_core`
-  v26 was published with its `ray_math`, `safe_math` and `utils` modules supplied as separate
-  unpublished packages and folded into the package at publish time, a layout `verify-source`
-  cannot reproduce. The compiled logic is identical — the remaining 11 modules verify byte for
-  byte. This repository keeps the three modules inside `lending_core/sources`, so a future
-  release published from this layout will verify cleanly.
-- The test suites in this repository (`sui move test` — 148 tests for `lending_core`, 95 for
-  `oracle`) are the ones we run in CI against the published sources. They are not a mirror of the
-  full internal suite: several older incentive and integration test files were dropped when
-  `math` and `utils` were merged into `lending_core`, and internal tests that depend on
-  non-public fixtures are not published here.
+- `sui client verify-source --toolchain-version 1.86.0` succeeds for `oracle` v6. For `lending_core` v27 it
+  reports a mismatch on 10 modules. The difference is confined to the ordering of the module `use` table:
+  v27, like v26, was published with its `ray_math`, `safe_math` and `utils` modules supplied as separate
+  unpublished packages and folded into the package at publish time, a layout `verify-source` cannot
+  reproduce. The compiled code of all 21 modules is the same as on chain, and the remaining 11 modules
+  match byte for byte.
+- Tests run with `sui move test --gas-limit 100000000000`: 795 for `lending_core`, 256 for `oracle` and 84 in
+  `lending_core_public_api_tests`, a separate package that uses `lending_core` through its public interface
+  only. Tests that reproduce security reports are not published.

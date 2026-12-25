@@ -4,7 +4,6 @@
 // All reward functionality is implemented in `lending_core::incentive_v3`.
 module lending_core::incentive {
     use std::vector;
-    use std::type_name;
     use std::ascii::{String};
 
     use sui::transfer;
@@ -16,8 +15,6 @@ module lending_core::incentive {
     use sui::balance::{Self, Balance};
     use sui::tx_context::{Self, TxContext};
 
-    use lending_core::utils;
-    use lending_core::ray_math;
     use lending_core::safe_math;
     use lending_core::storage::{Self, Storage, OwnerCap};
     use lending_core::error::{Self};
@@ -128,6 +125,7 @@ module lending_core::incentive {
         })
     }
 
+    #[allow(unused_variable)]
     public entry fun add_pool<CoinType>(
         incentive: &mut Incentive,
         clock: &Clock,
@@ -139,89 +137,8 @@ module lending_core::incentive {
         oracle_id: u8,
         ctx: &mut TxContext
     ) {
-        assert!(incentive.creator == tx_context::sender(ctx), error::not_owner());
-        assert!(start_time > clock::timestamp_ms(clock) && end_time > start_time, error::invalid_duration_time());
-
-        if (!table::contains(&incentive.pools, asset)) {
-            table::add(&mut incentive.pools, asset, PoolInfo{
-                id: asset,
-                last_update_time: 0,
-                coin_types: vector::empty<String>(),
-                start_times: vector::empty<u64>(),
-                end_times: vector::empty<u64>(),
-                total_supplys: vector::empty<u256>(),
-                rates: vector::empty<u256>(),
-                index_rewards: vector::empty<u256>(),
-                index_rewards_paids: vector::empty<Table<address, u256>>(),
-                user_acc_rewards: vector::empty<Table<address, u256>>(),
-                user_acc_rewards_paids: vector::empty<Table<address, u256>>(),
-                oracle_ids: vector::empty<u8>(),
-            });
-            vector::push_back(&mut incentive.assets, asset)
-        };
-
-        let pool_info = table::borrow_mut(&mut incentive.pools, asset);
-        let current_idx = vector::length(&pool_info.coin_types);
-
-        vector::push_back(&mut pool_info.coin_types, type_name::into_string(type_name::get<CoinType>()));
-        vector::push_back(&mut pool_info.start_times, start_time);
-        vector::push_back(&mut pool_info.end_times, end_time);
-        vector::push_back(&mut pool_info.total_supplys, (amount as u256));
-        vector::push_back(&mut pool_info.rates, ray_math::ray_div((amount as u256), ((end_time - start_time) as u256)));
-        vector::push_back(&mut pool_info.index_rewards, 0);
-        vector::push_back(&mut pool_info.index_rewards_paids, table::new<address, u256>(ctx));
-        vector::push_back(&mut pool_info.user_acc_rewards, table::new<address, u256>(ctx));
-        vector::push_back(&mut pool_info.user_acc_rewards_paids, table::new<address, u256>(ctx));
-        vector::push_back(&mut pool_info.oracle_ids, oracle_id);
-
-        let bal = utils::split_coin_to_balance(reward_coin, amount, ctx);
-        transfer::share_object(IncentiveBal<CoinType> {
-            id: object::new(ctx),
-            asset: asset,
-            current_idx: current_idx,
-            distributed_amount: 0,
-            balance: bal
-        })
-    }
-
-    public(friend) fun update_reward(
-        incentive: &mut Incentive,
-        clock: &Clock,
-        storage: &mut Storage,
-        asset: u8,
-        account: address
-    ) {
-        if (table::contains(&incentive.pools, asset)) {
-            let current_timestamp = clock::timestamp_ms(clock);
-            let (index_rewards, user_acc_rewards) = calc_pool_update_rewards(incentive, storage, current_timestamp, asset, account);
-            
-            let pool_info = table::borrow_mut(&mut incentive.pools, asset);
-            pool_info.last_update_time = current_timestamp;
-
-            let length = vector::length(&pool_info.coin_types);
-            let i = 0;
-            while(i < length) {
-                let index_reward_new = *vector::borrow(&index_rewards, i);
-                let user_acc_reward_new = *vector::borrow(&user_acc_rewards, i);
-
-                let index_reward = vector::borrow_mut(&mut pool_info.index_rewards, i);
-                *index_reward = index_reward_new;
-
-                let index_rewards_paids = vector::borrow_mut(&mut pool_info.index_rewards_paids, i);
-                if (table::contains(index_rewards_paids, account)) {
-                    table::remove(index_rewards_paids, account);
-                };
-                table::add(index_rewards_paids, account, index_reward_new);
-
-                let user_acc_rewards = vector::borrow_mut(&mut pool_info.user_acc_rewards, i);
-                if (table::contains(user_acc_rewards, account)) {
-                    table::remove(user_acc_rewards, account);
-                };
-                table::add(user_acc_rewards, account, user_acc_reward_new);
-
-                i = i + 1;
-            }
-        }
+        // Retired reward pool creation; preserve the published signature for upgrades.
+        abort 0
     }
 
     fun calc_pool_update_rewards(
@@ -285,58 +202,20 @@ module lending_core::incentive {
         (index_rewards, user_acc_rewards)
     }
 
-    public entry fun claim_reward<CoinType>(
-        incentive: &mut Incentive,
-        bal: &mut IncentiveBal<CoinType>,
-        clock: &Clock,
-        storage: &mut Storage,
-        account: address,
-        ctx: &mut TxContext
-    ) {
-        let reward_balance = base_claim_reward(incentive, bal, clock, storage, account);
-
-        if (balance::value(&reward_balance) > 0) {
-            transfer::public_transfer(coin::from_balance(reward_balance, ctx), account)
-        } else {
-            balance::destroy_zero(reward_balance)
-        }
+    // Deprecated. Abort stub kept for upgrade compatibility.
+    #[allow(unused_variable)]
+    public entry fun claim_reward<CoinType>(_incentive: &mut Incentive, _bal: &mut IncentiveBal<CoinType>, _clock: &Clock, _storage: &mut Storage, _account: address, _ctx: &mut TxContext) {
+        abort 0
     }
 
-    public fun claim_reward_non_entry<CoinType>(incentive: &mut Incentive, bal: &mut IncentiveBal<CoinType>, clock: &Clock, storage: &mut Storage, ctx: &mut TxContext): Balance<CoinType> {
-        base_claim_reward(incentive, bal, clock, storage, tx_context::sender(ctx))
+    #[allow(unused_variable)]
+    public fun claim_reward_non_entry<CoinType>(_incentive: &mut Incentive, _bal: &mut IncentiveBal<CoinType>, _clock: &Clock, _storage: &mut Storage, _ctx: &mut TxContext) : Balance<CoinType> {
+        abort 0
     }
 
-    public fun claim_reward_with_account_cap<CoinType>(incentive: &mut Incentive, bal: &mut IncentiveBal<CoinType>, clock: &Clock, storage: &mut Storage, account_cap: &AccountCap): Balance<CoinType> {
-        base_claim_reward(incentive, bal, clock, storage, account::account_owner(account_cap))
-    }
-
-    fun base_claim_reward<CoinType>(incentive: &mut Incentive, bal: &mut IncentiveBal<CoinType>, clock: &Clock, storage: &mut Storage, account: address): Balance<CoinType> {
-        update_reward(incentive, clock, storage, bal.asset, account);
-
-        let pool_info = table::borrow_mut(&mut incentive.pools, bal.asset);
-        let current_idx = bal.current_idx;
-
-        let user_acc_reward = 0;
-        let user_acc_rewards = vector::borrow(&pool_info.user_acc_rewards, current_idx);
-        if (table::contains(user_acc_rewards, account)) {
-            user_acc_reward = *table::borrow(user_acc_rewards, account);
-        };
-
-        let user_acc_rewards_paid = 0;
-        let user_acc_rewards_paids = vector::borrow_mut(&mut pool_info.user_acc_rewards_paids, current_idx);
-        if (table::contains(user_acc_rewards_paids, account)) {
-            user_acc_rewards_paid = table::remove(user_acc_rewards_paids, account);
-        };
-        table::add(user_acc_rewards_paids, account, user_acc_reward);
-
-        let amount_to_pay = (user_acc_reward - user_acc_rewards_paid) / ray_math::ray();
-
-        let total_supply = *vector::borrow(&pool_info.total_supplys, current_idx);
-        assert!(bal.distributed_amount + amount_to_pay <= total_supply, error::insufficient_balance());
-        bal.distributed_amount = bal.distributed_amount + amount_to_pay;
-
-        let claim_balance = balance::split(&mut bal.balance, (amount_to_pay as u64));
-        claim_balance
+    #[allow(unused_variable)]
+    public fun claim_reward_with_account_cap<CoinType>(_incentive: &mut Incentive, _bal: &mut IncentiveBal<CoinType>, _clock: &Clock, _storage: &mut Storage, _account_cap: &AccountCap) : Balance<CoinType> {
+        abort 0
     }
 
     public entry fun admin_withdraw_incentive_bal<CoinType>(
@@ -416,6 +295,59 @@ module lending_core::incentive {
     #[test_only]
     public fun init_for_testing(ctx: &mut TxContext) {
         init(ctx)
+    }
+
+    // Builds a reward pool entry and its funded IncentiveBal for tests; add_pool is retired.
+    #[test_only]
+    public fun create_incentive_bal_for_testing<CoinType>(
+        incentive: &mut Incentive,
+        asset: u8,
+        start_time: u64,
+        end_time: u64,
+        reward_balance: Balance<CoinType>,
+        oracle_id: u8,
+        ctx: &mut TxContext
+    ) {
+        let amount = balance::value(&reward_balance);
+        if (!table::contains(&incentive.pools, asset)) {
+            table::add(&mut incentive.pools, asset, PoolInfo{
+                id: asset,
+                last_update_time: 0,
+                coin_types: vector<String>[],
+                start_times: vector<u64>[],
+                end_times: vector<u64>[],
+                total_supplys: vector<u256>[],
+                rates: vector<u256>[],
+                index_rewards: vector<u256>[],
+                index_rewards_paids: vector<Table<address, u256>>[],
+                user_acc_rewards: vector<Table<address, u256>>[],
+                user_acc_rewards_paids: vector<Table<address, u256>>[],
+                oracle_ids: vector<u8>[],
+            });
+            vector::push_back(&mut incentive.assets, asset)
+        };
+
+        let pool_info = table::borrow_mut(&mut incentive.pools, asset);
+        let current_idx = vector::length(&pool_info.coin_types);
+
+        vector::push_back(&mut pool_info.coin_types, std::type_name::into_string(std::type_name::with_defining_ids<CoinType>()));
+        vector::push_back(&mut pool_info.start_times, start_time);
+        vector::push_back(&mut pool_info.end_times, end_time);
+        vector::push_back(&mut pool_info.total_supplys, (amount as u256));
+        vector::push_back(&mut pool_info.rates, lending_core::ray_math::ray_div((amount as u256), ((end_time - start_time) as u256)));
+        vector::push_back(&mut pool_info.index_rewards, 0);
+        vector::push_back(&mut pool_info.index_rewards_paids, table::new<address, u256>(ctx));
+        vector::push_back(&mut pool_info.user_acc_rewards, table::new<address, u256>(ctx));
+        vector::push_back(&mut pool_info.user_acc_rewards_paids, table::new<address, u256>(ctx));
+        vector::push_back(&mut pool_info.oracle_ids, oracle_id);
+
+        transfer::share_object(IncentiveBal<CoinType> {
+            id: object::new(ctx),
+            asset: asset,
+            current_idx: current_idx,
+            distributed_amount: 0,
+            balance: reward_balance
+        })
     }
 
 }

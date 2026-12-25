@@ -20,6 +20,7 @@ module lending_core::error {
     public fun exceeded_maximum_borrow_cap(): u64 {1605}
     public fun user_is_healthy(): u64 {1606}
     public fun not_liquidatable(): u64 {1607}
+    public fun user_restricted(): u64 {1608}
 
     public fun no_more_reserves_allowed(): u64 {1700}
     public fun duplicate_reserve(): u64 {1701}
@@ -45,4 +46,10 @@ module lending_core::error {
     public fun emode_is_not_active(): u64 {3003}
 
     public fun unmatched_market_id(): u64 {3100}
+
+    public fun bad_debt_collateral_too_large(): u64 {3501}
+    public fun bad_debt_supply_index_floor(): u64 {3502}
+    public fun bad_debt_exceeds_cap(): u64 {3503}
+
+    public fun rate_limit_exceeded(): u64 {3200}
 }

@@ -201,10 +201,6 @@ module lending_core::incentive_v3 {
         incentive.version = version;
     }
 
-    public(friend) fun create_reward_fund<T>(market_id: u64, ctx: &mut TxContext) {
-        abort 0
-    }
-
     public(friend) fun create_reward_fund_with_market_id<T>(storage: &Storage, ctx: &mut TxContext) {
         storage::version_verification(storage);
         let (market_id, _, _) = storage::get_storage_market_info(storage);
@@ -521,6 +517,7 @@ module lending_core::incentive_v3 {
 
     fun base_claim_reward_by_rules<RewardCoinType>(clock: &Clock, storage: &mut Storage, incentive: &mut Incentive, reward_fund: &mut RewardFund<RewardCoinType>, coin_types: vector<String>, rule_ids: vector<address>, user: address): Balance<RewardCoinType> {
         version_verification(incentive);
+        storage::when_operation_not_paused(storage, constants::option_type_claim_reward());
         assert!(vector::length(&coin_types) == vector::length(&rule_ids), error::invalid_coin_type());
         verify_market_storage_incentive(storage, incentive);
         verify_market_incentive_funds(incentive, reward_fund);
@@ -1327,6 +1324,30 @@ module lending_core::incentive_v3 {
         return _balance
     }
 
+    /**
+     * Socialize up to `amount` of a bad-debt account's loan in `asset` across all suppliers of
+     * `asset` by lowering the supply index. See logic::execute_socialize_bad_debt for the rules.
+     *
+     * OwnerCap only. `amount` is normalized to 9 decimals; pass a value >= the user's debt (e.g.
+     * the max u256) to write it off entirely. The account's rewards on `asset` are settled at its
+     * pre-write-off balances first. The call is not gated by the pause flags.
+     */
+    public fun socialize_bad_debt<CoinType>(
+        _: &storage::OwnerCap,
+        clock: &Clock,
+        oracle: &PriceOracle,
+        storage: &mut Storage,
+        incentive_v3: &mut Incentive,
+        asset: u8,
+        user: address,
+        amount: u256,
+    ) {
+        // CoinType selects the reward pool; it must be the written-off asset's coin
+        assert!(storage::get_coin_type(storage, asset) == type_name::into_string(type_name::get<CoinType>()), error::invalid_coin_type());
+        update_reward_state_by_asset<CoinType>(clock, incentive_v3, storage, user);
+        lending::socialize_bad_debt_non_entry(clock, oracle, storage, asset, user, amount);
+    }
+
     // V1: Only supports non-SUI assets. May be deprecated in the future, use v2 instead.
     public entry fun entry_liquidation<DebtCoinType, CollateralCoinType>(
         clock: &Clock,
@@ -1499,6 +1520,36 @@ module lending_core::incentive_v3 {
         )
     }
 
+    // Admin only. Liquidates a position whose debt and collateral are the same asset, with a single
+    // pool argument. Same rules as liquidation_v2 otherwise.
+    public fun liquidation_same_asset_v2<CoinType>(
+        _: &storage::OwnerCap,
+        clock: &Clock,
+        oracle: &PriceOracle,
+        storage: &mut Storage,
+        asset: u8,
+        pool: &mut Pool<CoinType>,
+        debt_balance: Balance<CoinType>,
+        liquidate_user: address,
+        incentive_v3: &mut Incentive,
+        system_state: &mut SuiSystemState,
+        ctx: &mut TxContext
+    ): (Balance<CoinType>, Balance<CoinType>) {
+        update_reward_state_by_asset<CoinType>(clock, incentive_v3, storage, liquidate_user);
+
+        lending::liquidation_same_asset_non_entry_v2(
+            clock,
+            oracle,
+            storage,
+            asset,
+            pool,
+            debt_balance,
+            liquidate_user,
+            system_state,
+            ctx,
+        )
+    }
+
     public fun get_market_id(incentive_v3: &Incentive): u64 {
         *dynamic_field::borrow<MARKET_ID_KEY, u64>(&incentive_v3.id, MARKET_ID_KEY {})
     }
@@ -1622,5 +1673,10 @@ module lending_core::incentive_v3 {
         
         transfer::share_object(i);
         event::emit_incentive_created(tx_context::sender(ctx), addr, 0)
+    }
+
+    #[test_only]
+    public fun set_version_for_testing(incentive: &mut Incentive, version: u64) {
+        incentive.version = version;
     }
 }

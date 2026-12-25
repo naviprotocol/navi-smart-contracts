@@ -67,7 +67,7 @@ module oracle::oracle_test_sup {
             let price_oracle = test_scenario::take_shared<PriceOracle>(&scenario);
             let oracle_feeder_cap = test_scenario::take_from_sender<OracleFeederCap>(&scenario);
 
-            oracle::update_token_price(
+            oracle::update_token_price_for_testing(
                 &oracle_feeder_cap,
                 &clock,
                 &mut price_oracle,
@@ -155,7 +155,7 @@ module oracle::oracle_test_sup {
             let price_oracle = test_scenario::take_shared<PriceOracle>(&scenario);
             let oracle_feeder_cap = test_scenario::take_from_sender<OracleFeederCap>(&scenario);
 
-            oracle::update_token_price(
+            oracle::update_token_price_for_testing(
                 &oracle_feeder_cap,
                 &clock,
                 &mut price_oracle,
@@ -418,7 +418,7 @@ module oracle::oracle_test_sup {
             vector::pop_back(&mut oracle_ids);
             vector::pop_back(&mut new_prices);
 
-            oracle::update_token_price_batch(
+            oracle::update_token_price_batch_for_testing(
                 &oracle_feeder_cap,
                 &clock,
                 &mut price_oracle,

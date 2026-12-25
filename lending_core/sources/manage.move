@@ -25,6 +25,7 @@ module lending_core::manage {
     }
 
     public fun create_flash_loan_config_with_storage(_: &StorageAdminCap, storage: &Storage, ctx: &mut TxContext) {
+        storage::version_verification(storage);
         flash_loan::create_config_with_market_id(storage, ctx)
     }
 
