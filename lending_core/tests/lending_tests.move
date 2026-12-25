@@ -330,7 +330,7 @@ module lending_core::lending_tests {
             let price_oracle = test_scenario::take_shared<PriceOracle>(&scenario);
             let clock = clock::create_for_testing(test_scenario::ctx(&mut scenarioB));
 
-            oracle::update_token_price(
+            oracle::update_token_price_for_testing(
                 &oracle_feeder_cap, // feeder cap
                 &clock,
                 &mut price_oracle, // PriceOracle
@@ -2071,7 +2071,7 @@ module lending_core::lending_tests {
             let oracle_feeder_cap = test_scenario::take_from_sender<OracleFeederCap>(&scenario);
 
             clock::increment_for_testing(&mut test_clock, 86400 * 1000 * 365 * 10);
-            oracle::update_token_price(
+            oracle::update_token_price_for_testing(
                 &oracle_feeder_cap,
                 &test_clock,
                 &mut price_oracle,
@@ -2104,7 +2104,7 @@ module lending_core::lending_tests {
             let oracle_feeder_cap = test_scenario::take_from_sender<OracleFeederCap>(&scenario);
 
             clock::increment_for_testing(&mut test_clock, 86400 * 1000 * 365 * 1);
-            oracle::update_token_price(
+            oracle::update_token_price_for_testing(
                 &oracle_feeder_cap,
                 &test_clock,
                 &mut price_oracle,
@@ -2186,7 +2186,7 @@ module lending_core::lending_tests {
             let oracle_feeder_cap = test_scenario::take_from_sender<OracleFeederCap>(&scenario);
 
             clock::increment_for_testing(&mut test_clock, 86400 * 1000 * 365 * 10);
-            oracle::update_token_price(
+            oracle::update_token_price_for_testing(
                 &oracle_feeder_cap,
                 &test_clock,
                 &mut price_oracle,
@@ -2219,7 +2219,7 @@ module lending_core::lending_tests {
             let oracle_feeder_cap = test_scenario::take_from_sender<OracleFeederCap>(&scenario);
 
             clock::increment_for_testing(&mut test_clock, 86400 * 1000 * 365 * 1);
-            oracle::update_token_price(
+            oracle::update_token_price_for_testing(
                 &oracle_feeder_cap,
                 &test_clock,
                 &mut price_oracle,

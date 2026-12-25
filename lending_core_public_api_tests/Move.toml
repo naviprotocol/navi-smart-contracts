@@ -1,0 +1,19 @@
+# Unit tests of lending_core that use only its public interface (public and #[test_only] public
+# functions). They run in their own package because the lending_core test package (sources plus every
+# module under lending_core/tests) is at the Move VM package-arena limit: past it, every lending_core
+# test aborts with PACKAGE_ARENA_LIMIT_REACHED (4031) before running.
+[package]
+name = "lending_core_public_api_tests"
+version = "0.0.1"
+
+[environments]
+development = "35834a8a"
+
+[dependencies.lending_core]
+local = "../lending_core"
+
+[dependencies.oracle]
+local = "../oracle"
+
+[dependencies.sui_system]
+system = "sui_system"

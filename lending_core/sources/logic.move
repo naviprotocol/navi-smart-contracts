@@ -75,6 +75,7 @@ module lending_core::logic {
         user: address,
         amount: u256 // e.g. 100USDT -> 100000000000
     ): u64 {
+        assert!(!storage::is_restricted(storage, user), error::user_restricted());
         assert!(user_collateral_balance(storage, asset, user) > 0, error::user_have_no_collateral());
 
         /////////////////////////////////////////////////////////////////
@@ -87,32 +88,45 @@ module lending_core::logic {
         /////////////////////////////////////////////////////////////////
         // Update borrow_index, supply_index, last_timestamp, treasury //
         /////////////////////////////////////////////////////////////////
-        let token_amount = user_collateral_balance(storage, asset, user);
-        let actual_amount = safe_math::min(amount, token_amount);
-        decrease_supply_balance(storage, asset, user, actual_amount);
-        assert!(is_health(clock, oracle, storage, user), error::user_is_unhealthy());
+        let user_current_amount = user_collateral_balance(storage, asset, user);
+        let final_withdraw_amount = safe_math::min(amount, user_current_amount);
+        if (final_withdraw_amount == user_current_amount) {
+            // Full withdraw: burn the exact scaled balance, so that nothing is left behind.
+            let (scaled_balance, _) = storage::get_user_balance(storage, asset, user);
+            storage::decrease_supply_balance(storage, asset, user, scaled_balance);
+        } else {
+            decrease_supply_balance(storage, asset, user, final_withdraw_amount);
+        };
+        storage::consume_rate_limit(clock, oracle, storage, asset, final_withdraw_amount, true);
 
-        if (actual_amount == token_amount) {
+        if (final_withdraw_amount == user_current_amount) {
             // If the asset is all withdrawn, the asset type of the user is removed.
             if (is_collateral(storage, asset, user)) {
                 storage::remove_user_collaterals(storage, asset, user);
             }
         };
 
-        if (token_amount > actual_amount) {
-            if (token_amount - actual_amount <= 1000) {
-                // Tiny balance cannot be raised in full, put it to treasury 
-                storage::increase_treasury_balance(storage, asset, token_amount - actual_amount);
+        if (user_current_amount > final_withdraw_amount) {
+            if (user_current_amount - final_withdraw_amount <= 1000) {
+                // Tiny balance cannot be raised in full, put it to treasury.
+                // Move the user's exact remaining scaled balance.
+                let (user_remaining_balance, _) = storage::get_user_balance(storage, asset, user);
+                storage::increase_treasury_balance(storage, asset, user_remaining_balance);
+                storage::decrease_supply_balance(storage, asset, user, user_remaining_balance);
+
                 if (is_collateral(storage, asset, user)) {
                     storage::remove_user_collaterals(storage, asset, user);
                 }
             };
         };
 
+        assert!(is_health(clock, oracle, storage, user), error::user_is_unhealthy());
+
+
         update_interest_rate(storage, asset);
         emit_state_updated_event(storage, asset, user);
 
-        (actual_amount as u64)
+        (final_withdraw_amount as u64)
     }
 
     /**
@@ -127,6 +141,7 @@ module lending_core::logic {
      * Runner5: Update borrow_rate, supply_rate
      */
     public(friend) fun execute_borrow<CoinType>(clock: &Clock, oracle: &PriceOracle, storage: &mut Storage, asset: u8, user: address, amount: u256) {
+        assert!(!storage::is_restricted(storage, user), error::user_restricted());
         //////////////////////////////////////////////////////////////////
         // Update borrow_index, supply_index, last_timestamp, treasury  //
         //////////////////////////////////////////////////////////////////
@@ -140,6 +155,7 @@ module lending_core::logic {
         // Convert balances to actual balances using the latest exchange rates //
         /////////////////////////////////////////////////////////////////////////
         increase_borrow_balance(storage, asset, user, amount);
+        storage::consume_rate_limit(clock, oracle, storage, asset, amount, false);
         
         /////////////////////////////////////////////////////
         // Add the asset to the user's list of loan assets //
@@ -227,8 +243,14 @@ module lending_core::logic {
             is_max_loan_value,
         ) = calculate_liquidation(clock, storage, oracle, user, collateral_asset, debt_asset, amount);
 
-        // Reduce the liquidated user's loan assets
-        decrease_borrow_balance(storage, debt_asset, user, liquidable_amount_in_debt);
+        // Reduce the liquidated user's loan assets. When the whole debt is repaid, burn the exact
+        // scaled debt.
+        if (is_max_loan_value) {
+            let (_, scaled_debt) = storage::get_user_balance(storage, debt_asset, user);
+            storage::decrease_borrow_balance(storage, debt_asset, user, scaled_debt);
+        } else {
+            decrease_borrow_balance(storage, debt_asset, user, liquidable_amount_in_debt);
+        };
         // Reduce the liquidated user's supply assets
         decrease_supply_balance(storage, collateral_asset, user, liquidable_amount_in_collateral + executor_bonus_amount + treasury_amount);
 
@@ -284,9 +306,14 @@ module lending_core::logic {
         // e.g. get the current timestamp in milliseconds
         let current_timestamp = clock::timestamp_ms(clock);
 
-        // Calculate the time difference between now and the last update
+        // Calculate the time difference between now and the last update, in whole seconds.
+        // Interest is accrued per second, so the sub-second remainder is NOT accrued here.
+        // To avoid losing it, last_update_timestamp is advanced only by the seconds actually
+        // settled (settled_timestamp) instead of being set to current_timestamp; the remainder
+        // stays pending and is picked up by the next update once it adds up to a full second.
         let last_update_timestamp = storage::get_last_update_timestamp(storage, asset);
         let timestamp_difference = (current_timestamp - last_update_timestamp as u256) / 1000;
+        let settled_timestamp = last_update_timestamp + ((timestamp_difference * 1000) as u64);
 
         // Get All required reserve configurations
         let (current_supply_index, current_borrow_index) = storage::get_index(storage, asset);
@@ -309,7 +336,7 @@ module lending_core::logic {
         );
         let scaled_treasury_amount = ray_math::ray_div(treasury_amount, new_supply_index);
 
-        storage::update_state(storage, asset, new_borrow_index, new_supply_index, current_timestamp, scaled_treasury_amount);
+        storage::update_state(storage, asset, new_borrow_index, new_supply_index, settled_timestamp, scaled_treasury_amount);
         storage::increase_total_supply_balance(storage, asset, scaled_treasury_amount);
         // storage::increase_balance_for_pool(storage, asset, scaled_supply_amount, scaled_borrow_amount + scaled_reserve_amount) // **No need to double calculate interest
     }
@@ -416,7 +443,6 @@ module lending_core::logic {
     }
 
     public fun dynamic_liquidation_threshold(clock: &Clock, storage: &mut Storage, oracle: &PriceOracle, user: address): u256 {
-        // Power by Erin
         let (collaterals, _) = storage::get_user_assets(storage, user);
         let len = vector::length(&collaterals);
         let i = 0;
@@ -735,6 +761,88 @@ module lending_core::logic {
         let (user_supply_balance, user_borrow_balance) = storage::get_user_balance(storage, asset, user);
         let market_id = storage::get_market_id(storage);
         event::emit_state_updated(user, asset, user_supply_balance, user_borrow_balance, new_supply_index, new_borrow_index, market_id);
+    }
+
+    /**
+     * Title: Socialize bad debt
+     * Writes off up to `amount` of a bad-debt account's loan in `asset` and pushes the loss onto
+     * every supplier of `asset` by lowering the supply index, so that
+     *     total_supply_scaled * new_supply_index == total_supply_scaled * supply_index - written_off
+     * Scaled balances (users, treasury, totals) are untouched; only the conversion factor moves.
+     *
+     * Preconditions (asserted):
+     *   - amount > 0
+     *   - the user has a loan in `asset`
+     *   - the oracle value of ALL the user's collateral is below constants::bad_debt_max_collateral_value()
+     *   - the user is unhealthy (health factor < 1)
+     *   - written_off <= total_supply_value * bad_debt_max_socialize_ratio() / percentage_benchmark()
+     *   - the cut leaves supply_index >= bad_debt_min_supply_index() (0.1 ray)
+     *
+     * Interest is accrued at the old indices first, then the debt is written off, then the
+     * index is cut. `amount` is normalized to 9 decimals like every other logic amount; pass a
+     * value >= the user's debt to write it off entirely. The amount actually written off is
+     * derived from the scaled balance removed, so the index cut matches the books exactly.
+     */
+    public(friend) fun execute_socialize_bad_debt(clock: &Clock, oracle: &PriceOracle, storage: &mut Storage, asset: u8, user: address, amount: u256) {
+        assert!(amount > 0, error::invalid_amount());
+        assert!(is_loan(storage, asset, user), error::user_have_no_loan());
+
+        // 1. Accrue interest on every asset the user touches (this includes `asset`, since the
+        //    user has a loan in it) so the write-off and the collateral check see current balances.
+        update_state_of_user(clock, storage, user);
+
+        // 2. Bad-debt check: everything the user holds as collateral, across all reserves, is
+        //    worth less than the threshold. Anything above it must go through liquidation instead.
+        let collateral_value = user_health_collateral_value(clock, oracle, storage, user);
+        assert!(collateral_value < constants::bad_debt_max_collateral_value(), error::bad_debt_collateral_too_large());
+        // A healthy account still covers its debt; only an unhealthy one may be written off.
+        assert!(!is_health(clock, oracle, storage, user), error::user_is_healthy());
+
+        // 3. How much scaled debt to remove. A full write-off uses the scaled balance itself so
+        //    it leaves exactly zero; a partial one converts `amount` and is clamped to the balance.
+        let (_, borrow_index) = storage::get_index(storage, asset);
+        let (_, scaled_debt) = storage::get_user_balance(storage, asset, user);
+        let debt = ray_math::ray_mul(scaled_debt, borrow_index);
+        assert!(debt > 0, error::user_have_no_loan());
+
+        let scaled_written_off = scaled_debt;
+        if (amount < debt) {
+            scaled_written_off = ray_math::ray_div(amount, borrow_index);
+            if (scaled_written_off > scaled_debt) {
+                scaled_written_off = scaled_debt;
+            };
+        };
+        // the value that actually leaves the books; this is what the index cut must match
+        let written_off = ray_math::ray_mul(scaled_written_off, borrow_index);
+
+        // 4. Single-call cap and index floor.
+        let (total_supply_scaled, _) = storage::get_total_supply(storage, asset);
+        let (supply_index, _) = storage::get_index(storage, asset);
+        let total_supply_value = ray_math::ray_mul(total_supply_scaled, supply_index);
+        let max_loss = total_supply_value * (constants::bad_debt_max_socialize_ratio() as u256) / (constants::percentage_benchmark() as u256);
+        assert!(written_off <= max_loss, error::bad_debt_exceeds_cap());
+
+        // index_cut = written_off / total_supply_scaled   (both amounts are plain, result is ray)
+        let index_cut = ray_math::ray_div(written_off, total_supply_scaled);
+        assert!(supply_index >= index_cut + constants::bad_debt_min_supply_index(), error::bad_debt_supply_index_floor());
+
+        // 5. Write off the debt and cut the index.
+        storage::decrease_borrow_balance(storage, asset, user, scaled_written_off);
+        if (scaled_written_off == scaled_debt) {
+            storage::remove_user_loans(storage, asset, user);
+        };
+        let remaining_debt = user_loan_balance(storage, asset, user);
+
+        let new_supply_index = supply_index - index_cut;
+        let last_update_at = storage::get_last_update_timestamp(storage, asset);
+        storage::update_state(storage, asset, borrow_index, new_supply_index, last_update_at, 0);
+
+        update_interest_rate(storage, asset);
+        emit_state_updated_event(storage, asset, user);
+        event::emit_bad_debt_socialized(
+            user, asset, written_off, remaining_debt, collateral_value, total_supply_value,
+            supply_index, new_supply_index, storage::get_market_id(storage)
+        );
     }
 
     // ------------------ Emode related functions ------------------

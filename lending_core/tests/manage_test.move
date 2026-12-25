@@ -561,7 +561,7 @@ module lending_core::manage_test {
 
     /*
         1.flash loan for more than 2 assets, check fee 
-        2.set supplier rate、treasury rate for one asset
+        2.set supplier rate, treasury rate for one asset
         3.flash loan for all assets, check fee, check index
     */
     #[test]
@@ -894,7 +894,7 @@ module lending_core::manage_test {
         test_scenario::end(scenario);
     }
     /* 
-        This integration test is divided into three methods, namely test_borrow_without_flash_loan、test_borrow_with_empty_flash_loan_rate and test_borrow_with_non_empty_flash_loan_rate
+        This integration test is divided into three methods, namely test_borrow_without_flash_loan, test_borrow_with_empty_flash_loan_rate and test_borrow_with_non_empty_flash_loan_rate
         The above three methods should result the same user balance.
 
         1.UserA deposit 100k
@@ -935,7 +935,7 @@ module lending_core::manage_test {
             let oracle_feeder_cap = test_scenario::take_from_sender<OracleFeederCap>(&user_a_scenario);
 
             clock::increment_for_testing(&mut user_a_test_clock, 86400 * 1000 * 365);
-            oracle::update_token_price(
+            oracle::update_token_price_for_testing(
                 &oracle_feeder_cap,
                 &user_a_test_clock,
                 &mut price_oracle,
@@ -1026,7 +1026,7 @@ module lending_core::manage_test {
             let oracle_feeder_cap = test_scenario::take_from_sender<OracleFeederCap>(&user_a_scenario);
 
             clock::increment_for_testing(&mut user_a_test_clock, 86400 * 1000 * 365);
-            oracle::update_token_price(
+            oracle::update_token_price_for_testing(
                 &oracle_feeder_cap,
                 &user_a_test_clock,
                 &mut price_oracle,
@@ -1175,7 +1175,7 @@ module lending_core::manage_test {
             let oracle_feeder_cap = test_scenario::take_from_sender<OracleFeederCap>(&user_a_scenario);
 
             clock::increment_for_testing(&mut user_a_test_clock, 86400 * 1000 * 365);
-            oracle::update_token_price(
+            oracle::update_token_price_for_testing(
                 &oracle_feeder_cap,
                 &user_a_test_clock,
                 &mut price_oracle,

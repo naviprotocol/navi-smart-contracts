@@ -264,17 +264,6 @@ module lending_core::pool {
         transfer::public_transfer(withdraw_coin, recipient)
     }
 
-    public(friend) fun withdraw_reserve_balance<CoinType>(
-        _: &PoolAdminCap,
-        pool: &mut Pool<CoinType>,
-        amount: u64,
-        recipient: address,
-        system_state: &mut SuiSystemState,
-        ctx: &mut TxContext
-    ) {
-        abort error::invalid_function_call()
-    }
-
     public(friend) fun withdraw_reserve_balance_v2<CoinType>(
         _: &PoolAdminCap,
         pool: &mut Pool<CoinType>,

@@ -189,7 +189,7 @@ module oracle::oracle_pro {
         abort 0
     }
 
-    public fun get_price_from_adaptor_v3(oracle_provider_config: &OracleProviderConfig, target_decimal: u8, supra_oracle_holder: &OracleHolder, pyth_price_info: &ProPriceInfoObject, switchboard_aggregator: &Aggregator): (u256, u64) {
+    public fun get_price_from_adaptor_v3(oracle_provider_config: &OracleProviderConfig, target_decimal: u8, supra_oracle_holder: &OracleHolder, pyth_price_info: &ProPriceInfoObject, _switchboard_aggregator: &Aggregator): (u256, u64) {
         let (provider, pair_id) = (provider::get_provider_from_oracle_provider_config(oracle_provider_config), config::get_pair_id_from_oracle_provider_config(oracle_provider_config));
         if (provider == provider::supra_provider()) {
             let supra_pair_id = oracle::adaptor_supra::vector_to_pair_id(pair_id);
@@ -204,13 +204,7 @@ module oracle::oracle_pro {
             return (price, timestamp)
         };
 
-        if (provider == provider::switchboard_provider()) {
-            let switchboard_pair_id = oracle::adaptor_switchboard::get_identifier_to_vector(switchboard_aggregator);
-            assert!(sui::address::from_bytes(switchboard_pair_id) == sui::address::from_bytes(pair_id), error::pair_not_match());
-            let (price, timestamp) = oracle::adaptor_switchboard::get_price_to_target_decimal(switchboard_aggregator, target_decimal);
-            return (price, timestamp)
-        };
-
+        // Switchboard is deprecated: falls through to invalid_oracle_provider.
         abort error::invalid_oracle_provider()
     }
 

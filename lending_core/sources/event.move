@@ -286,9 +286,6 @@ module lending_core::event {
         liquidate_amount: u64,
         market_id: u64,
     }
-    public(friend) fun emit_liquidation_call_event(reserve: u8, sender: address, liquidate_user: address, liquidate_amount: u64, market_id: u64) {
-        emit(LiquidationCallEvent {reserve, sender, liquidate_user, liquidate_amount, market_id})
-    }
 
     struct LiquidationEvent has copy, drop {
         sender: address,
@@ -383,9 +380,6 @@ module lending_core::event {
         pool: String,
         market_id: u64,
     }
-    public(friend) fun emit_pool_balance_register(sender: address, amount: u64, new_amount: u64, pool: String, market_id: u64) {
-        emit(PoolBalanceRegister {sender, amount, new_amount, pool, market_id})
-    }
 
     struct PoolDeposit has copy, drop {
         sender: address,
@@ -429,9 +423,6 @@ module lending_core::event {
         value: bool,
         market_id: u64,
     }
-    public(friend) fun emit_storage_configurator_setting(sender: address, configurator: address, value: bool, market_id: u64) {
-        emit(StorageConfiguratorSetting {sender, configurator, value, market_id})
-    }
 
     struct Paused has copy, drop {
         paused: bool,
@@ -439,6 +430,50 @@ module lending_core::event {
     }
     public(friend) fun emit_paused(paused: bool, market_id: u64) {
         emit(Paused {paused, market_id})
+    }
+
+    struct PauseFlagsUpdated has copy, drop {
+        flags: u64,
+        market_id: u64,
+    }
+    public(friend) fun emit_pause_flags_updated(flags: u64, market_id: u64) {
+        emit(PauseFlagsUpdated {flags, market_id})
+    }
+
+    struct PauseCapMinted has copy, drop {
+        cap: address,
+        recipient: address,
+    }
+    public(friend) fun emit_pause_cap_minted(cap: address, recipient: address) {
+        emit(PauseCapMinted {cap, recipient})
+    }
+
+    struct PauseCapDestroyed has copy, drop {
+        cap: address,
+    }
+    public(friend) fun emit_pause_cap_destroyed(cap: address) {
+        emit(PauseCapDestroyed {cap})
+    }
+
+    struct RateLimitUpdated has copy, drop {
+        enabled: bool,
+        count_withdraw: bool,
+        capacity: u256,
+        window_ms: u64,
+        available: u256,
+        market_id: u64,
+    }
+    public(friend) fun emit_rate_limit_updated(enabled: bool, count_withdraw: bool, capacity: u256, window_ms: u64, available: u256, market_id: u64) {
+        emit(RateLimitUpdated {enabled, count_withdraw, capacity, window_ms, available, market_id})
+    }
+
+    struct RateLimitLow has copy, drop {
+        available: u256,
+        capacity: u256,
+        market_id: u64,
+    }
+    public(friend) fun emit_rate_limit_low(available: u256, capacity: u256, market_id: u64) {
+        emit(RateLimitLow {available, capacity, market_id})
     }
 
     struct WithdrawTreasuryEvent has copy, drop {
@@ -541,6 +576,21 @@ module lending_core::event {
     }
     public(friend) fun emit_storage_params_updated(asset: u8, param_type: String, value: u256, market_id: u64) {
         emit(StorageParamsUpdated {asset, param_type, value, market_id})
+    }
+
+    struct BadDebtSocialized has copy, drop {
+        user: address,
+        asset: u8,
+        written_off_amount: u256,     // debt removed from the user, normalized to 9 decimals
+        remaining_debt: u256,         // user's debt left in this asset after the write-off
+        collateral_value: u256,       // oracle value of all the user's collateral at execution, USD 9 decimals
+        total_supply_value: u256,     // reserve supply value before the cut, normalized to 9 decimals
+        supply_index_before: u256,
+        supply_index_after: u256,
+        market_id: u64,
+    }
+    public(friend) fun emit_bad_debt_socialized(user: address, asset: u8, written_off_amount: u256, remaining_debt: u256, collateral_value: u256, total_supply_value: u256, supply_index_before: u256, supply_index_after: u256, market_id: u64) {
+        emit(BadDebtSocialized {user, asset, written_off_amount, remaining_debt, collateral_value, total_supply_value, supply_index_before, supply_index_after, market_id})
     }
 
 }

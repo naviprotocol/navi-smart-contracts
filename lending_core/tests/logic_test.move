@@ -162,8 +162,13 @@ module lending_core::logic_test {
             assert!(total_supply == 100, 0);
 
             logic::execute_withdraw_for_testing<USDT_TEST>(&clock, &price_oracle, &mut stg, 0, OWNER, 1);
+            // The 99 units left behind are dust (<= 1000): they move from the user to the
+            // treasury and stay inside total_supply, so total_supply == user (0) + treasury (99).
             let (total_supply, _) = storage::get_total_supply(&mut stg, 0);
             assert!(total_supply == 99, 0);
+            let (user_supply, _) = storage::get_user_balance(&mut stg, 0, OWNER);
+            assert!(user_supply == 0, 0);
+            assert!(storage::get_treasury_balance(&stg, 0) == 99, 0);
 
             clock::destroy_for_testing(clock);
             test_scenario::return_shared(stg);
@@ -325,7 +330,7 @@ module lending_core::logic_test {
         //     let price_oracle = test_scenario::take_shared<PriceOracle>(&owner_scenario);
         //     let oracle_cap = test_scenario::take_shared<OracleCap>(&owner_scenario);
 
-        //     oracle::update_token_price(
+        //     oracle::update_token_price_for_testing(
         //         &oracle_cap,
         //         &mut price_oracle,
         //         1,

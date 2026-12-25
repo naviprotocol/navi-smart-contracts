@@ -1,3 +1,13 @@
+/// Read-only "what-if" previews: health factor, balances, utilization and rates as they would be
+/// after a hypothetical deposit, withdraw, borrow or repay.
+///
+/// For NAVI's internal use (front end and tooling) only. This module is outside the audited scope,
+/// its results are estimates rather than the protocol's own state transitions, and its functions
+/// may change or be removed in any upgrade. Do not build integrations on it. For authoritative
+/// values use the getters in the other modules: `logic::user_health_factor`,
+/// `logic::user_collateral_balance`, `logic::user_loan_balance`, `storage::get_user_balance`,
+/// `storage::get_index`, `storage::get_total_supply`, `storage::get_current_rate` and
+/// `oracle::oracle::get_token_price`.
 module lending_core::dynamic_calculator {
     use std::vector;
     use sui::address;
@@ -195,14 +205,19 @@ module lending_core::dynamic_calculator {
         is_increase: bool
     ): u256 {
         let (supply_balance, _) = storage::get_user_balance(storage, asset, user);
+        let (current_supply_index, _) = calculate_current_index(clock, storage, asset); 
+        // estimate_value is a token amount; scale it the way the real deposit does
+        let scaled_estimate = ray_math::ray_div(estimate_value, current_supply_index);
 
         if (is_increase) {
-            supply_balance = supply_balance + estimate_value;
+            supply_balance = supply_balance + scaled_estimate;
+        } else if (estimate_value >= ray_math::ray_mul(supply_balance, current_supply_index)) {
+            // a full withdraw burns the exact scaled balance, as execute_withdraw does
+            supply_balance = 0;
         } else {
-            supply_balance = supply_balance - estimate_value;
+            supply_balance = supply_balance - scaled_estimate;
         };
 
-        let (current_supply_index, _) = calculate_current_index(clock, storage, asset); 
         ray_math::ray_mul(supply_balance, current_supply_index) // scaled_amount
     }
 
@@ -215,14 +230,19 @@ module lending_core::dynamic_calculator {
         is_increase: bool
     ): u256 {
         let (_, borrow_balance) = storage::get_user_balance(storage, asset, user);
+        let (_, current_borrow_index) = calculate_current_index(clock, storage, asset); 
+        // estimate_value is a token amount; scale it the way the real borrow does
+        let scaled_estimate = ray_math::ray_div(estimate_value, current_borrow_index);
 
         if (is_increase) {
-            borrow_balance = borrow_balance + estimate_value;
+            borrow_balance = borrow_balance + scaled_estimate;
+        } else if (estimate_value >= ray_math::ray_mul(borrow_balance, current_borrow_index)) {
+            // a repay at or above the displayed debt clears it, as execute_repay does (the excess is refunded)
+            borrow_balance = 0;
         } else {
-            borrow_balance = borrow_balance - estimate_value;
+            borrow_balance = borrow_balance - scaled_estimate;
         };
 
-        let (_, current_borrow_index) = calculate_current_index(clock, storage, asset); 
         ray_math::ray_mul(borrow_balance, current_borrow_index) // scaled_amount
     }
 
@@ -235,7 +255,6 @@ module lending_core::dynamic_calculator {
         estimate_value: u256, 
         is_increase: bool
     ): u256 {
-        // Power by Erin
         let (collaterals, _) = storage::get_user_assets(storage, user);
         let len = vector::length(&collaterals);
         let i = 0;
@@ -243,8 +262,10 @@ module lending_core::dynamic_calculator {
 
         let c = collaterals;
         if (!vector::contains(&collaterals, &asset)) {
-            vector::push_back(&mut c, asset);
-            len = len + 1;
+            if (is_increase) {
+                vector::push_back(&mut c, asset);
+                len = len + 1;
+            }
         };
 
         let collateral_value = 0;
@@ -272,7 +293,11 @@ module lending_core::dynamic_calculator {
             i = i + 1;
         };
 
-        ray_math::ray_div(collateral_health_value, collateral_value)
+        if (collateral_value > 0) {
+            ray_math::ray_div(collateral_health_value, collateral_value)
+        } else {
+            0
+        }
     }
 
     public fun calculate_current_index(clock: &Clock, storage: &mut Storage, asset: u8): (u256, u256) {
@@ -364,7 +389,8 @@ module lending_core::dynamic_calculator {
         if (utilization < optimal_utilization) {
             base_rate + ray_math::ray_mul(utilization, multiplier)
         } else {
-            base_rate + ray_math::ray_mul(utilization, multiplier) + ray_math::ray_mul((utilization - optimal_utilization), jump_rate_multiplier)
+            // as calculator::calculate_borrow_rate: the multiplier applies up to the optimal utilization only
+            base_rate + ray_math::ray_mul(optimal_utilization, multiplier) + ray_math::ray_mul((utilization - optimal_utilization), jump_rate_multiplier)
         }
     }
     
@@ -395,23 +421,32 @@ module lending_core::dynamic_calculator {
         is_increase: bool
     ): u256 {
         let (total_supply, total_borrows) = storage::get_total_supply(storage, asset);
+        let (current_supply_index, current_borrow_index) = calculate_current_index(clock, storage, asset);
+        // the pending seconds first mint the treasury's share of the interest into the total supply, as
+        // logic::update_state does before every operation
+        let (_, stored_borrow_index) = storage::get_index(storage, asset);
+        let (_, _, _, reserve_factor, _) = storage::get_borrow_rate_factors(storage, asset);
+        let treasury_amount = ray_math::ray_mul(ray_math::ray_mul(total_borrows, current_borrow_index - stored_borrow_index), reserve_factor);
+        total_supply = total_supply + ray_math::ray_div(treasury_amount, current_supply_index);
+        // estimates are token amounts; scale them before adding to the scaled totals
         if (estimate_supply_value > 0) {
+            let scaled_estimate = ray_math::ray_div(estimate_supply_value, current_supply_index);
             if (is_increase) {
-                total_supply = total_supply + estimate_supply_value
+                total_supply = total_supply + scaled_estimate
             } else {
-                total_supply = total_supply - estimate_supply_value
+                total_supply = total_supply - scaled_estimate
             }
         };
 
         if (estimate_borrow_value > 0) {
+            let scaled_estimate = ray_math::ray_div(estimate_borrow_value, current_borrow_index);
             if (is_increase) {
-                total_borrows = total_borrows + estimate_borrow_value
+                total_borrows = total_borrows + scaled_estimate
             } else {
-                total_borrows = total_borrows - estimate_borrow_value
+                total_borrows = total_borrows - scaled_estimate
             }
         };
 
-        let (current_supply_index, current_borrow_index) = calculate_current_index(clock, storage, asset);
         let scale_supply_amount = ray_math::ray_mul(total_supply, current_supply_index);
         let scale_borrow_amount = ray_math::ray_mul(total_borrows, current_borrow_index);
 

@@ -88,6 +88,13 @@ commits refer to that repository. Security reviewers can request read access to 
   - Audited changes between `762f00a` and `eab7a4e`
   - Contract version: `lending_core` v26, `oracle` v5
 
+- **Veridise - 2026**: `NAVI_Protocol_Updates_Increment_Audit_Veridise_2026.pdf`
+  - Incremental audit of the November 2026 protocol update
+  - Focus on bad-debt socialization, outflow rate limits, composite asset pricing, risk parameter
+    validation and accounting changes
+  - Audited changes between `ad22c84` and `f3930a8`; fixes reviewed up to `c542a3d3`
+  - Contract version: `lending_core` v27, `oracle` v6
+
 #### Formal Verification
 - **Asymptotic - 2026**: `NAVI_Formal_Verification_Asymptotic_2026.pdf`
   - Formal verification of the lending core, oracle stack, incentives, E-Mode and the
@@ -110,10 +117,12 @@ Contract versions above are the on-chain package versions on Sui mainnet that co
 | `lending_core` | v23 | `0xee0041239b89564ce870a7dec5ddc5d114367ab94a1137e90aa0633cb76518e0` |
 | `lending_core` | v24 | `0x1e4a13a0494d5facdbe8473e74127b838c2d446ecec0ce262e2eddafa77259cb` |
 | `lending_core` | v26 | `0x512f28261c1a293f49416d8885b8d5d32bde6dd68a99a0be36fe42b248e6833a` |
+| `lending_core` | v27 | `0xb3e30ea20b048e468ec403bce5ae63769d7b3b3ff81dbed8e4a813167bbc0089` |
 | `oracle` | v1 | `0xca441b44943c16be0e6e23c5a955bb971537ea3289ae8016fbf33fffe1fd210f` |
 | `oracle` | v3 | `0xc2d49bf5e75d2258ee5563efa527feb6155de7ac6f6bf025a23ee88cd12d5a83` |
 | `oracle` | v4 | `0x203728f46eb10d19f8f8081db849c86aa8f2a19341b7fd84d7a0e74f053f6242` |
 | `oracle` | v5 | `0x4837ae94425107554c8847721cf9954c1ad8e10520433b9e37dc11c507148bea` |
+| `oracle` | v6 | `0xaadae8013396f705a170d758854f348ac2be137cdbeb96e44e92bc52d9f739b5` |
 | `liquid_staking` | v1 | `0x634511c660964940915acb37dde75963e35f2d1b0a034b41e2da8f3e9d1491ae` |
 
 ## Audit Coverage

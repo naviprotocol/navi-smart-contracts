@@ -91,12 +91,6 @@ module lending_core::flash_loan {
         fee_to_treasury: u64,
     }
 
-    // DEPRECATED: use create_config_with_market_id instead
-    #[allow(unused)]
-    public(friend) fun create_config(ctx: &mut TxContext) {
-        abort 0
-    }
-
     // only current main market needs to be initialized
     // other markets will be initialized when creating reserves
     public fun init_config_for_main_market(_: &StorageAdminCap, config: &mut Config) {
@@ -227,7 +221,7 @@ module lending_core::flash_loan {
     }
 
     public(friend) fun repay<CoinType>(clock: &Clock, storage: &mut Storage, _pool: &mut Pool<CoinType>, _receipt: Receipt<CoinType>, _user: address, _repay_balance: Balance<CoinType>): Balance<CoinType> {
-        storage::when_not_paused(storage);
+        storage::when_operation_not_paused(storage, constants::option_type_flash_loan());
         let Receipt {user, asset, amount, pool, fee_to_supplier, fee_to_treasury} = _receipt;
         assert!(user == _user, error::invalid_user());
         assert!(pool == object::uid_to_address(pool::uid(_pool)), error::invalid_pool());
@@ -349,5 +343,10 @@ module lending_core::flash_loan {
     #[test_only]
     public fun create_config_with_market_id_for_testing(storage: &Storage, ctx: &mut TxContext) {
         create_config_with_market_id(storage, ctx)
+    }
+
+    #[test_only]
+    public fun set_version_for_testing(config: &mut Config, version: u64) {
+        config.version = version;
     }
 }

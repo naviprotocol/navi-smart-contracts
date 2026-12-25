@@ -25,12 +25,6 @@
 4. The Supra price read and the code reachable only through it. It needs a Supra object that unit tests cannot construct; its validation logic is tested through test-only versions with mocked prices.
 5. `#[test_only]` helpers in `sources/`, which are not part of the published bytecode.
 
-## Tests not yet published
+## Published tests
 
-The maps record 724 `lending_core` tests and 95 `oracle` tests. 576 of the `lending_core` tests, in 40 of its 52 test modules, are not yet in this repository: for example `liquidation_borrow_fee_test` (41 tests), `pool_manager_test` (37), `isolated_market_tests` (36), `sup_logic_test` (33), `incentive_v3_test_target` (32) and `emode_tests_v2` (30). Each test is recorded in the map under its own name, so the full list can be read from the file:
-
-```sh
-strings lending_core.mvcov | grep '\.json\.zst$'
-```
-
-We will publish the full test suites in this repository.
+These maps were recorded on `lending_core` v26 and `oracle` v5. The test sources in this repository are those of `lending_core` v27 and `oracle` v6, so test names and counts differ from the maps. Tests that reproduce security reports are not published.

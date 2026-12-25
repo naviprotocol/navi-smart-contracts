@@ -124,24 +124,25 @@ module oracle::oracle_manage {
         config::set_oracle_provider_config_enable(oracle_config, feed_id, oracle_provider::supra_provider(), false)
     }
 
-    public fun create_switchboard_oracle_provider_config(_: &OracleAdminCap, oracle_config: &mut OracleConfig, feed_id: address, pair_id: vector<u8>, enable: bool) {
-        config::version_verification(oracle_config);
-        config::new_oracle_provider_config(oracle_config, feed_id, oracle_provider::switchboard_provider(), pair_id, enable)
+    // Switchboard is deprecated. Abort stubs kept for upgrade compatibility.
+    #[allow(unused_variable)]
+    public fun create_switchboard_oracle_provider_config(_: &OracleAdminCap, _oracle_config: &mut OracleConfig, _feed_id: address, _pair_id: vector<u8>, _enable: bool) {
+        abort 0
     }
 
-    public fun set_switchboard_price_source_pair_id(_: &OracleAdminCap, oracle_config: &mut OracleConfig, feed_id: address, pair_id: vector<u8>) {
-        config::version_verification(oracle_config);
-        config::set_oracle_provider_config_pair_id(oracle_config, feed_id, oracle_provider::switchboard_provider(), pair_id)
+    #[allow(unused_variable)]
+    public fun set_switchboard_price_source_pair_id(_: &OracleAdminCap, _oracle_config: &mut OracleConfig, _feed_id: address, _pair_id: vector<u8>) {
+        abort 0
     }
 
-    public fun enable_switchboard_oracle_provider(_: &OracleAdminCap, oracle_config: &mut OracleConfig, feed_id: address) {
-        config::version_verification(oracle_config);
-        config::set_oracle_provider_config_enable(oracle_config, feed_id, oracle_provider::switchboard_provider(), true)
+    #[allow(unused_variable)]
+    public fun enable_switchboard_oracle_provider(_: &OracleAdminCap, _oracle_config: &mut OracleConfig, _feed_id: address) {
+        abort 0
     }
 
-    public fun disable_switchboard_oracle_provider(_: &OracleAdminCap, oracle_config: &mut OracleConfig, feed_id: address) {
-        config::version_verification(oracle_config);
-        config::set_oracle_provider_config_enable(oracle_config, feed_id, oracle_provider::switchboard_provider(), false)
+    #[allow(unused_variable)]
+    public fun disable_switchboard_oracle_provider(_: &OracleAdminCap, _oracle_config: &mut OracleConfig, _feed_id: address) {
+        abort 0
     }
 
     public fun set_primary_oracle_provider(_: &OracleAdminCap, cfg: &mut OracleConfig, feed_id: address, provider: OracleProvider) {
